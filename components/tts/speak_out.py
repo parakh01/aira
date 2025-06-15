@@ -14,5 +14,5 @@ class SpeakOut:
         This method is a placeholder and should be implemented with actual TTS logic.
         """
         # Placeholder for TTS implementation
-        print("This method will handle text-to-speech functionality.")
+        print(string)
         # Example: Use a TTS library to convert text to speech here

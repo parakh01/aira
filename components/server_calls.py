@@ -17,7 +17,7 @@ client = OpenAI()
 
 # ----- Shared function to call GPT-4o -----
 def call_model_with_prompt(model_name, prompt: str, user) -> str:
-    return '{\n  "can_answer": "true",\n  "answer": "accept",\n  "confidence_score": 1\n}'
+    # return '{\n  "can_answer": "true",\n  "answer": "accept",\n  "confidence_score": 1\n}'
     try:
         response = client.chat.completions.create(
             model=model_name,
