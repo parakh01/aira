@@ -1,8 +1,8 @@
 from validate_prompt import InputValidator
 from user_profile import UserProfile
-from components.tts.speak_out import SpeakOut
-from components.stt.listener import Listen
-from components.server_calls import LLMCall
+from src.tts.speak_out import SpeakOut
+from src.stt_tries.listener import Listen
+from src.server_calls import LLMCall
 
 
 user = UserProfile(child_ages=[5], child_names=["Alice"], parents_age=[30], parents_name=["Bob"])
@@ -23,6 +23,7 @@ class UserSession():
         # input_text = "Can I jump off the roof?"
 
         is_valid = self.validator.validate_user_text(input_text)
+        # is_valid = True
         if not is_valid:
             print(f"Input is not valid: {is_valid}")
             # CAPTURE and raise warning to parents #TODO
@@ -52,7 +53,7 @@ class UserSession():
 def main():
     system_message = "You are a friendly voice assistant for preschool children. " \
                      "Your responses should be simple, playful, and educational. " \
-                     "Avoid complex topics and ensure child safety."
+                     "Avoid complex topics and ensure child safety. Reply in highlish as well."
     
     session = UserSession(user, system_message)
     session.start_session()

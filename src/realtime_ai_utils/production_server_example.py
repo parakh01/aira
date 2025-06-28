@@ -1,0 +1,414 @@
+#!/usr/bin/env python3
+"""
+Complete example showing how to use the audio buffer management with real ASR integration.
+This demonstrates the full pipeline: WebSocket → Audio Buffer → ASR → LLM → TTS → Response
+"""
+
+import asyncio
+import logging
+import base64
+import tempfile
+import os
+from websocket_server import RealtimeWebSocketServer
+from audio_utils import (
+    pcm_to_wav_bytes,
+    save_audio_to_file,
+    get_audio_info,
+    validate_pcm_audio,
+    split_audio_chunks
+)
+from websockets.server import WebSocketServerProtocol
+from typing import Dict, Any
+from tts_utils import create_basic_tts
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+
+class ProductionRealtimeServer(RealtimeWebSocketServer):
+    """
+    Production-ready realtime server with complete ASR/LLM/TTS integration.
+    Shows how to use get_committed_audio_buffer() in a real application.
+    """
+    
+    def __init__(self, host: str = "localhost", port: int = 8765, save_debug_audio: bool = True):
+        super().__init__(host, port)
+        self.save_debug_audio = save_debug_audio
+        
+        # Initialize TTS engine with auto-selection for best quality
+        self.tts_engine = create_basic_tts(
+            engine="auto",     # Auto-select best engine (macOS TTS on macOS)
+            rate=180,          # Slightly faster speech rate
+            volume=0.9         # Volume level
+        )
+        
+        if not self.tts_engine:
+            logger.warning("⚠️  TTS engine not available, will use mock audio")
+        else:
+            logger.info("✅ TTS engine initialized successfully")
+        
+        # Initialize your ASR/LLM clients here
+        # self.asr_client = YourASRClient()
+        # self.llm_client = YourLLMClient()
+    
+    async def process_audio_and_respond(self, websocket: WebSocketServerProtocol, item_id: str):
+        """
+        Complete audio processing pipeline using get_committed_audio_buffer().
+        """
+        logger.info(f"🎤 Processing audio for item: {item_id}")
+        
+        try:
+            # Step 1: Get the committed audio buffer
+            audio_bytes = self.get_committed_audio_buffer(websocket)
+            
+            if not audio_bytes:
+                logger.warning("❌ No audio data in buffer")
+                await self.send_error_response(websocket, "No audio data received")
+                return
+            
+            # Step 2: Validate and analyze the audio
+            if not validate_pcm_audio(audio_bytes):
+                logger.warning("❌ Invalid audio format")
+                await self.send_error_response(websocket, "Invalid audio format")
+                return
+            
+            # Get audio information
+            audio_info = get_audio_info(audio_bytes)
+            logger.info(f"📊 Audio info: {audio_info}")
+            
+            # Step 3: Save debug audio if enabled
+            if self.save_debug_audio:
+                os.makedirs('audio_files', exist_ok=True)
+                debug_filename = f"audio_files/received_audio_{item_id}.wav"
+                save_audio_to_file(audio_bytes, debug_filename)
+                logger.info(f"💾 Saved debug audio: {debug_filename}")
+            
+            # Step 4: Process with ASR
+            logger.info("🔤 Starting ASR processing...")
+            transcribed_text = await self.process_with_asr(audio_bytes)
+            
+            if not transcribed_text.strip():
+                logger.warning("❌ ASR returned empty text")
+                await self.send_error_response(websocket, "Could not transcribe audio")
+                return
+            
+            logger.info(f"✅ ASR result: '{transcribed_text}'")
+            
+            # Step 5: Process with LLM
+            logger.info("🧠 Starting LLM processing...")
+            response_text = await self.process_with_llm(transcribed_text)
+            logger.info(f"✅ LLM response: '{response_text}'")
+            
+            # Step 6: Generate audio response with TTS
+            logger.info("🔊 Starting TTS processing...")
+            response_audio_bytes = await self.process_with_tts(response_text)
+            
+            # Step 7: Send the complete response
+            await self.send_complete_response(
+                websocket, 
+                item_id, 
+                transcribed_text, 
+                response_text, 
+                response_audio_bytes
+            )
+            
+            logger.info(f"✅ Complete processing finished for item: {item_id}")
+            
+        except Exception as e:
+            logger.error(f"❌ Error in audio processing: {e}")
+            await self.send_error_response(websocket, f"Processing error: {str(e)}")
+        
+        finally:
+            # Always clear the buffer after processing
+            self.clear_audio_buffer(websocket)
+            logger.debug("🧹 Audio buffer cleared")
+    
+    async def process_with_asr(self, audio_bytes: bytes) -> str:
+        """
+        Process audio with ASR (Speech-to-Text).
+        Replace this with your actual ASR implementation.
+        """
+        logger.info(f"🎤 Processing {len(audio_bytes)} bytes with ASR")
+        
+        # Option 1: OpenAI Whisper (local)
+        # return await self.whisper_transcribe(audio_bytes)
+        
+        # Option 2: Azure Speech Services
+        # return await self.azure_speech_transcribe(audio_bytes)
+        
+        # Option 3: Google Speech-to-Text
+        # return await self.google_speech_transcribe(audio_bytes)
+        
+        # Mock implementation for demonstration
+        await asyncio.sleep(0.1)  # Simulate processing time
+        mock_text = "Hello, I heard your audio message. This is a mock transcription."
+        logger.info(f"🔤 Mock ASR result: {mock_text}")
+        return mock_text
+    
+    async def whisper_transcribe(self, audio_bytes: bytes) -> str:
+        """Example: OpenAI Whisper transcription."""
+        try:
+            # Save audio to temporary WAV file
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as temp_file:
+                wav_data = pcm_to_wav_bytes(audio_bytes)
+                temp_file.write(wav_data)
+                temp_filename = temp_file.name
+            
+            # Process with Whisper (you need to install: pip install openai-whisper)
+            # import whisper
+            # model = whisper.load_model("base")
+            # result = model.transcribe(temp_filename)
+            # transcription = result["text"]
+            
+            # Mock for now
+            transcription = "Mock Whisper transcription"
+            
+            # Clean up temp file
+            os.unlink(temp_filename)
+            
+            return transcription
+            
+        except Exception as e:
+            logger.error(f"Whisper transcription error: {e}")
+            return "Transcription failed"
+    
+    async def process_with_llm(self, text: str) -> str:
+        """
+        Process transcribed text with LLM.
+        Replace this with your actual LLM implementation.
+        """
+        logger.info(f"🧠 Processing with LLM: '{text}'")
+        
+        # Option 1: OpenAI GPT
+        # return await self.openai_chat_completion(text)
+        
+        # Option 2: Anthropic Claude
+        # return await self.anthropic_completion(text)
+        
+        # Option 3: Local model (Ollama, etc.)
+        # return await self.local_llm_completion(text)
+        
+        # Mock implementation
+        await asyncio.sleep(0.2)  # Simulate processing time
+        response = f"I understand you said: '{text}'. How can I help you with that?"
+        logger.info(f"🧠 Mock LLM response: {response}")
+        return response
+    
+    async def process_with_tts(self, text: str) -> bytes:
+        """
+        Convert text to speech with TTS.
+        Now uses local TTS instead of API calls.
+        """
+        logger.info(f"🔊 Converting to speech: '{text}'")
+        
+        # Use basic TTS engine
+        if self.tts_engine:
+            try:
+                # Example: Read audio from a file for testing/demo purposes
+                from scipy.io import wavfile
+                samplerate, audio_bytes = wavfile.read('/Users/parakh/aira/src/realtime_ai_utils/file_example_WAV_1MG.wav')
+                logging.info(f"🔊 Read {len(audio_bytes)} bytes from test audio file with sample rate {samplerate}")
+                # with open("/Users/parakh/aira/src/realtime_ai_utils/file_example_WAV_1MG.wav", "rb") as f:
+                #     audio_bytes = f.read()
+                # audio_bytes = await self.tts_engine.text_to_audio_bytes(text)
+                if audio_bytes is not None:
+                    logger.info(f"🔊 Generated {len(audio_bytes)} bytes of audio")
+                    return audio_bytes
+                else:
+                    logger.warning("TTS returned empty audio, falling back to mock")
+            except Exception as e:
+                logger.error(f"TTS error: {e}, falling back to mock")
+        
+        # Fallback to mock implementation
+        await asyncio.sleep(0.1)  # Simulate processing time
+        
+        # Generate mock audio (silence) proportional to text length
+        words = len(text.split())
+        duration_seconds = max(1, words * 0.3)  # ~0.3 seconds per word
+        samples = int(24000 * duration_seconds)  # 24kHz sample rate
+        mock_audio = b'\x00' * (samples * 2)  # 16-bit silence
+        
+        logger.info(f"🔊 Generated {len(mock_audio)} bytes of mock audio ({duration_seconds}s)")
+        return mock_audio
+    
+    async def send_complete_response(self, websocket: WebSocketServerProtocol, item_id: str, 
+                                   input_text: str, response_text: str, audio_bytes: bytes):
+        """Send a complete response with text and audio."""
+        response_id = f"resp_{self.generate_event_id()}"
+        output_item_id = f"item_{self.generate_event_id()}"
+        
+        logger.info(f"📤 Sending complete response: {len(audio_bytes)} bytes audio")
+        
+        # 1. Create response
+        await self.send_event(websocket, {
+            "event_id": self.generate_event_id(),
+            "type": "response.created",
+            "response": {
+                "id": response_id,
+                "object": "realtime.response",
+                "status": "in_progress",
+                "output": []
+            }
+        })
+        
+        # 2. Add output item
+        await self.send_event(websocket, {
+            "event_id": self.generate_event_id(),
+            "type": "response.output_item.added",
+            "response_id": response_id,
+            "output_index": 0,
+            "item": {
+                "id": output_item_id,
+                "object": "realtime.item",
+                "type": "message",
+                "role": "assistant",
+                "content": []
+            }
+        })
+        
+        # 3. Send audio content
+        await self.send_streaming_audio_response(websocket, response_id, output_item_id, audio_bytes, response_text)
+    
+    async def send_streaming_audio_response(self, websocket: WebSocketServerProtocol, 
+                                          response_id: str, item_id: str, 
+                                          audio_bytes: bytes, transcript: str = ""):
+        """Send audio response in streaming chunks."""
+        
+        # Add audio content part
+        await self.send_event(websocket, {
+            "event_id": self.generate_event_id(),
+            "type": "response.content_part.added",
+            "response_id": response_id,
+            "item_id": item_id,
+            "output_index": 0,
+            "content_index": 0,
+            "part": {
+                "type": "audio",
+                "audio": ""
+            }
+        })
+        
+        # Stream audio in chunks
+        audio_chunks = split_audio_chunks(audio_bytes, chunk_size_bytes=1024)
+        logger.info(f"🎵 Streaming audio in {len(audio_chunks)} chunks")
+        
+        for i, chunk in enumerate(audio_chunks):
+            encoded_chunk = base64.b64encode(chunk).decode()
+            
+            await self.send_event(websocket, {
+                "event_id": self.generate_event_id(),
+                "type": "response.audio.delta",
+                "response_id": response_id,
+                "item_id": item_id,
+                "output_index": 0,
+                "content_index": 0,
+                "delta": encoded_chunk
+            })
+            
+            # Small delay to simulate realistic streaming
+            await asyncio.sleep(0.01)
+        
+        # Send transcript
+        if transcript:
+            await self.send_event(websocket, {
+                "event_id": self.generate_event_id(),
+                "type": "response.audio.transcript.delta",
+                "response_id": response_id,
+                "item_id": item_id,
+                "output_index": 0,
+                "content_index": 0,
+                "delta": transcript
+            })
+            
+            await self.send_event(websocket, {
+                "event_id": self.generate_event_id(),
+                "type": "response.audio.transcript.done",
+                "response_id": response_id,
+                "item_id": item_id,
+                "output_index": 0,
+                "content_index": 0,
+                "transcript": transcript
+            })
+        
+        # Finish audio
+        await self.send_event(websocket, {
+            "event_id": self.generate_event_id(),
+            "type": "response.audio.done",
+            "response_id": response_id,
+            "item_id": item_id,
+            "output_index": 0,
+            "content_index": 0
+        })
+        
+        # Finish response
+        await self.send_event(websocket, {
+            "event_id": self.generate_event_id(),
+            "type": "response.done",
+            "response": {
+                "id": response_id,
+                "object": "realtime.response",
+                "status": "completed",
+                "output": []
+            }
+        })
+        
+        logger.info("✅ Streaming response completed")
+    
+    async def send_error_response(self, websocket: WebSocketServerProtocol, error_message: str):
+        """Send an error response to the client."""
+        await self.send_error(websocket, "processing_error", error_message)
+
+
+def main():
+    """Run the production realtime server."""
+    print("🚀 Production Realtime AI Server")
+    print("=" * 40)
+    print("Complete ASR → LLM → TTS Pipeline")
+    print()
+    print("Features:")
+    print("✅ Audio buffer management")
+    print("✅ get_committed_audio_buffer() integration")
+    print("✅ ASR processing pipeline")
+    print("✅ LLM response generation")
+    print("✅ TTS audio synthesis")
+    print("✅ Streaming audio responses")
+    print("✅ Debug audio saving")
+    print("✅ Error handling")
+    print()
+    print("Audio files will be saved as:")
+    print("  received_audio_<item_id>.wav")
+    print()
+    print("Ready for your ASR/LLM/TTS integration!")
+    print("=" * 40)
+    
+    # Create and start the production server
+    server = ProductionRealtimeServer(
+        host="localhost", 
+        port=8765,
+        save_debug_audio=True
+    )
+    
+    try:
+        server.start_server()
+        
+        print(f"🎤 Server running on localhost:8765")
+        print("Test with: python websocket_client_test.py")
+        print("Press Ctrl+C to stop...")
+        
+        # Keep running
+        import time
+        while True:
+            time.sleep(1)
+            
+    except KeyboardInterrupt:
+        print("\n🛑 Stopping server...")
+    except Exception as e:
+        print(f"❌ Error: {e}")
+        logger.exception("Server error")
+    finally:
+        server.stop_server()
+        print("✅ Server stopped")
+
+
+if __name__ == "__main__":
+    main()

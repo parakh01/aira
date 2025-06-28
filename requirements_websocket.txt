@@ -1,0 +1,3 @@
+# WebSocket dependencies for realtime_ai_utils
+websockets>=12.0
+websocket-client>=1.6.0

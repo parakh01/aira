@@ -1,7 +1,7 @@
 import numpy as np
 import openai
 from user_profile import UserProfile
-from components.server_calls import call_model_with_prompt
+from src.server_calls import call_model_with_prompt
 from utils import convert_json_to_dict
 import os
 
