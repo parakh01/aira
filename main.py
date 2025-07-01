@@ -13,7 +13,8 @@ class UserSession():
         self.validator = InputValidator(user)
         self.llm_call = LLMCall(model_name=model_name, system_message=system_message, user=user, memory=True)
         self.stt = Listen()
-        self.tts = SpeakOut()
+        self.tts = None # Placeholder for TTS, can be implemented later
+        # self.tts = SpeakOut()
 
     def call_single_prompt(self):
         # audio = self.stt.listen()
