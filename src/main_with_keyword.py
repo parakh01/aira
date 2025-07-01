@@ -6,13 +6,13 @@ import threading
 from pathlib import Path
 from enum import Enum, auto
 
-from tts.audio_playback import AudioPlayer
-from stt.audio_capture import AudioCapture, AudioCaptureEventHandler
-from realtime_ai_utils.realtime_ai_events import *
-from realtime_ai_utils.realtime_ai_event_handler import RealtimeAIEventHandler
-from realtime_ai_utils.realtime_ai_client import RealtimeAIClient
-from realtime_ai_utils.audio_stream_options import AudioStreamOptions
-from realtime_ai_utils.realtime_ai_options import RealtimeAIOptions
+from src.client.audio_playback import AudioPlayer
+from src.client.audio_capture import AudioCapture, AudioCaptureEventHandler
+from src.common.realtime_ai_events import *
+from src.client.realtime_ai_event_handler import RealtimeAIEventHandler
+from src.client.realtime_ai_client import RealtimeAIClient
+from src.utils.audio_stream_options import AudioStreamOptions
+from src.options.realtime_ai_options import RealtimeAIOptions
 
 
 
