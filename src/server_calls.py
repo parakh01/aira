@@ -1,10 +1,16 @@
 from openai import OpenAI
 import os
+import io  # Add this import for BytesIO
 from collections import deque
 import json
 from utils import dict_list_to_space_separated_str, convert_json_to_dict
 
-client = OpenAI()
+# Initialize OpenAI client only if API key is available
+try:
+    client = OpenAI()
+except Exception as e:
+    print(f"OpenAI client not initialized: {e}")
+    client = None
 
 # def call_moderation_client(model_name, prompt: str) -> str:
 #     print(prompt)
@@ -72,3 +78,32 @@ class LLMCall():
             response = call_model_with_prompt(self.model_name, dict_list_to_space_separated_str(prompt), self.user.device_name)
         
         return response
+
+
+async def call_whisper_client(model_name, audio_bytes):
+    """
+    Calls the Whisper client to transcribe the audio data.
+    
+    :param model_name: The name of the Whisper model to use.
+    :param audio_bytes: The audio data as bytes.
+    :return: The transcription of the audio.
+    """
+    try:
+        if client is None:
+            print("OpenAI client not available, returning mock transcription")
+            return "Mock transcription - OpenAI client not configured"
+            
+        # Create a file-like object from bytes
+        audio_file = io.BytesIO(audio_bytes)
+        audio_file.name = "audio.wav"  # OpenAI requires a filename attribute
+        
+        # Use the OpenAI client to transcribe the audio file    
+        response = client.audio.transcriptions.create(
+            model=model_name,
+            file=audio_file,
+            response_format="text"
+        )
+        return response
+    except Exception as e:
+        print(f"Error calling Whisper client: {e}")
+        return "Error in transcription"

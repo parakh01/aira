@@ -9,10 +9,12 @@ import numpy as np
 try:
     from src.client.azure_keyword_recognizer import AzureKeywordRecognizer
     from src.client.vad import VoiceActivityDetector, SileroVoiceActivityDetector
+    from src.options.streaming_config import streaming_config, StreamingConfig
 except ImportError:
     # Fallback for relative imports when run as script
     from .azure_keyword_recognizer import AzureKeywordRecognizer
     from .vad import VoiceActivityDetector, SileroVoiceActivityDetector
+    from ..options.streaming_config import streaming_config, StreamingConfig
 
 # Constants for PyAudio Configuration
 FORMAT = pyaudio.paInt16
@@ -79,7 +81,9 @@ class AudioCapture:
         cross_fade_duration_ms: int = 20,
         vad_parameters: Optional[dict] = None,
         enable_wave_capture: bool = False,
-        keyword_model_file: Optional[str] = None
+        keyword_model_file: Optional[str] = None,
+        streaming_mode: bool = False,  # Enable streaming mode
+        config: Optional[StreamingConfig] = None  # Optional config override
     ):
         """
         Initializes the AudioCapture instance.
@@ -93,6 +97,7 @@ class AudioCapture:
         :param vad_parameters: Parameters for VoiceActivityDetector.
         :param enable_wave_capture: Flag to enable wave file capture.
         :param keyword_model_file: Path to the keyword recognition model file.
+        :param streaming_mode: If True, streams audio continuously instead of buffering
         """
         self.event_handler = event_handler
         self.sample_rate = sample_rate
@@ -100,6 +105,20 @@ class AudioCapture:
         self.frames_per_buffer = frames_per_buffer
         self.cross_fade_duration_ms = cross_fade_duration_ms
         self.enable_wave_capture = enable_wave_capture
+        
+        # Use provided config or default
+        self.config = config or streaming_config
+        
+        self.streaming_mode = streaming_mode
+        self._streaming_active = False
+
+        # For streaming mode, use configuration values instead of hardcoded ones
+        if self.streaming_mode:
+            self.streaming_chunk_duration_ms = self.config.chunk_duration_ms
+            self.streaming_chunk_size = int(self.sample_rate * self.streaming_chunk_duration_ms / 1000)
+            self.streaming_buffer = np.zeros(self.streaming_chunk_size, dtype=np.int16)
+            self.streaming_buffer_pointer = 0
+            logger.info(f"Streaming mode enabled - chunk size: {self.streaming_chunk_size} samples ({self.streaming_chunk_duration_ms}ms)")
 
         self.vad = None
         self.speech_started = False
@@ -351,51 +370,75 @@ class AudioCapture:
             if is_speech:
                 if not self.speech_started:
                     logger.info("Speech started")
-                    self.buffer_pointer = self._update_buffer(
-                        audio_data, self.audio_buffer, self.buffer_pointer, self.buffer_size
-                    )
-                    current_buffer = self._get_buffer_content(
-                        self.audio_buffer, self.buffer_pointer, self.buffer_size
-                    ).copy()
-
-                    fade_length = min(
-                        self.cross_fade_samples, len(current_buffer), len(audio_data)
-                    )
-                    if fade_length > 0:
-                        fade_out = np.linspace(1.0, 0.0, fade_length, dtype=np.float32)
-                        fade_in = np.linspace(0.0, 1.0, fade_length, dtype=np.float32)
-
-                        buffer_fade_section = current_buffer[-fade_length:].astype(np.float32)
-                        audio_fade_section = audio_data[:fade_length].astype(np.float32)
-
-                        faded_buffer_section = buffer_fade_section * fade_out
-                        faded_audio_section = audio_fade_section * fade_in
-
-                        current_buffer[-fade_length:] = np.round(faded_buffer_section).astype(np.int16)
-                        audio_data[:fade_length] = np.round(faded_audio_section).astype(np.int16)
-
-                        combined_audio = np.concatenate((current_buffer, audio_data))
+                    
+                    if self.streaming_mode:
+                        # In streaming mode, start streaming immediately
+                        logger.info("Starting streaming mode")
+                        self._streaming_active = True
+                        self.event_handler.on_speech_start()
+                        self._stream_audio_chunk(audio_data)
                     else:
-                        combined_audio = audio_data
+                        # Original buffered approach
+                        self.buffer_pointer = self._update_buffer(
+                            audio_data, self.audio_buffer, self.buffer_pointer, self.buffer_size
+                        )
+                        current_buffer = self._get_buffer_content(
+                            self.audio_buffer, self.buffer_pointer, self.buffer_size
+                        ).copy()
 
-                    logger.info("Sending buffered audio to client via event handler...")
-                    self.event_handler.on_speech_start()
-                    self.event_handler.send_audio_data(combined_audio.tobytes())
+                        fade_length = min(
+                            self.cross_fade_samples, len(current_buffer), len(audio_data)
+                        )
+                        if fade_length > 0:
+                            fade_out = np.linspace(1.0, 0.0, fade_length, dtype=np.float32)
+                            fade_in = np.linspace(0.0, 1.0, fade_length, dtype=np.float32)
+
+                            buffer_fade_section = current_buffer[-fade_length:].astype(np.float32)
+                            audio_fade_section = audio_data[:fade_length].astype(np.float32)
+
+                            faded_buffer_section = buffer_fade_section * fade_out
+                            faded_audio_section = audio_fade_section * fade_in
+
+                            current_buffer[-fade_length:] = np.round(faded_buffer_section).astype(np.int16)
+                            audio_data[:fade_length] = np.round(faded_audio_section).astype(np.int16)
+
+                            combined_audio = np.concatenate((current_buffer, audio_data))
+                        else:
+                            combined_audio = audio_data
+
+                        logger.info("Sending buffered audio to client via event handler...")
+                        self.event_handler.on_speech_start()
+                        self.event_handler.send_audio_data(combined_audio.tobytes())
+                        
                     if self.enable_wave_capture and self.wave_file:
                         try:
-                            self.wave_file.writeframes(combined_audio.tobytes())
+                            if self.streaming_mode:
+                                self.wave_file.writeframes(audio_data.tobytes())
+                            else:
+                                self.wave_file.writeframes(combined_audio.tobytes())
                         except Exception as e:
                             logger.error(f"Error writing to wave file: {e}")
+                    self.speech_started = True
                 else:
-                    self.event_handler.send_audio_data(audio_data.tobytes())
+                    # Continue processing speech
+                    if self.streaming_mode and self._streaming_active:
+                        self._stream_audio_chunk(audio_data)
+                    else:
+                        # Continue sending audio during speech (non-streaming)
+                        logger.debug(f"Continuing speech - sending {len(audio_data)} samples")
+                        self.event_handler.send_audio_data(audio_data.tobytes())
+                        
                     if self.enable_wave_capture and self.wave_file:
                         try:
                             self.wave_file.writeframes(audio_data.tobytes())
                         except Exception as e:
                             logger.error(f"Error writing to wave file: {e}")
-                self.speech_started = True
             else:
                 logger.info("Speech ended")
+                if self.streaming_mode:
+                    self._streaming_active = False
+                    # Flush any remaining audio in streaming buffer
+                    self._flush_streaming_buffer()
                 self.event_handler.on_speech_end()
                 self.speech_started = False
                 
@@ -459,6 +502,57 @@ class AudioCapture:
             return buffer.copy()
         logger.debug("Buffer content retrieved with wrapping.")
         return np.concatenate((buffer[pointer:], buffer[:pointer]))
+
+    def _stream_audio_chunk(self, audio_data: np.ndarray):
+        """
+        Streams audio data in small chunks for low latency.
+        
+        :param audio_data: Audio data to stream
+        """
+        if not self._streaming_active:
+            return
+            
+        # Add new audio to streaming buffer
+        data_length = len(audio_data)
+        data_pointer = 0
+        
+        while data_pointer < data_length:
+            # Calculate how much space is left in current chunk
+            space_left = self.streaming_chunk_size - self.streaming_buffer_pointer
+            # Calculate how much data we can copy
+            copy_length = min(space_left, data_length - data_pointer)
+            
+            # Copy data to streaming buffer
+            self.streaming_buffer[self.streaming_buffer_pointer:self.streaming_buffer_pointer + copy_length] = \
+                audio_data[data_pointer:data_pointer + copy_length]
+            
+            self.streaming_buffer_pointer += copy_length
+            data_pointer += copy_length
+            
+            # If chunk is full, send it
+            if self.streaming_buffer_pointer >= self.streaming_chunk_size:
+                chunk_bytes = self.streaming_buffer.tobytes()
+                logger.debug(f"Streaming chunk: {len(chunk_bytes)} bytes")
+                self.event_handler.send_audio_data(chunk_bytes)
+                
+                # Reset buffer for next chunk
+                self.streaming_buffer_pointer = 0
+                self.streaming_buffer.fill(0)
+    
+    def _flush_streaming_buffer(self):
+        """
+        Flushes any remaining audio in the streaming buffer.
+        """
+        if self.streaming_buffer_pointer > 0:
+            # Send partial chunk
+            partial_chunk = self.streaming_buffer[:self.streaming_buffer_pointer]
+            chunk_bytes = partial_chunk.tobytes()
+            logger.debug(f"Flushing final chunk: {len(chunk_bytes)} bytes")
+            self.event_handler.send_audio_data(chunk_bytes)
+            
+            # Reset buffer
+            self.streaming_buffer_pointer = 0
+            self.streaming_buffer.fill(0)
 
     def _on_keyword_detected(self, result):
         """

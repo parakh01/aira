@@ -16,6 +16,7 @@ from src.client.realtime_ai_event_handler import RealtimeAIEventHandler
 from src.client.realtime_ai_client import RealtimeAIClient
 from src.options.audio_stream_options import AudioStreamOptions
 from src.options.realtime_ai_options import RealtimeAIOptions
+from src.options.streaming_config import streaming_config, get_low_latency_config
 
 
 
@@ -88,6 +89,9 @@ class MyAudioCaptureEventHandler(AudioCaptureEventHandler):
 
         if self._client.options.turn_detection is None:
             logger.debug("Using local VAD; requesting the client to generate a response after speech ends.")
+            # Smaller delay for streaming mode since audio is already being processed
+            import time
+            time.sleep(0.05)  # Reduced to 50ms for streaming
             self._client.generate_response()
         
     def on_keyword_detected(self, result):
@@ -150,6 +154,14 @@ class MyRealtimeEventHandler(RealtimeAIEventHandler):
 
     def on_conversation_item_created(self, event: ConversationItemCreated):
         logger.debug(f"New Conversation Item: {event.item}")
+        
+        # Check if this is a partial transcription update during streaming
+        if event.item and event.item.get("status") == "in_progress":
+            content = event.item.get("content", [])
+            if content and content[0].get("type") == "input_text":
+                text = content[0].get("text", "")
+                if text:
+                    print(f"\r🎤 [Streaming] {text}", end="", flush=True)
 
     def on_response_created(self, event: ResponseCreated):
         logger.debug(f"Response Created: {event.response}")
@@ -178,6 +190,8 @@ class MyRealtimeEventHandler(RealtimeAIEventHandler):
             logger.debug(f"Rate Limit: {rate.name}, Remaining: {rate.remaining}")
 
     def on_conversation_item_input_audio_transcription_completed(self, event: ConversationItemInputAudioTranscriptionCompleted):
+        # Final transcription - clear the streaming line and show complete result
+        print(f"\n✅ Final transcription: {event.transcript}")
         logger.info(f"User transcription complete: {event.transcript}")
 
     def on_response_audio_done(self, event: ResponseAudioDone):
@@ -382,7 +396,7 @@ def main():
                 "window_size_samples": 512,
                 "threshold": 0.6,
                 "min_speech_duration": 0.3,
-                "min_silence_duration": 1.0,
+                "min_silence_duration": 2.0,  # Increased from 1.0 to 2.0 seconds
                 "model_path": str(RESOURCES_DIR / "silero_vad.onnx")
             }
         else:
@@ -393,7 +407,7 @@ def main():
                 "window_duration": 1.5,
                 "silence_ratio": 1.5,
                 "min_speech_duration": 0.3,
-                "min_silence_duration": 1.0
+                "min_silence_duration": 2.0  # Increased from 1.0 to 2.0 seconds
             }
 
         logger.debug(f"VAD parameters: {vad_parameters}")
@@ -403,17 +417,20 @@ def main():
         logger.debug(f"Keyword model path: {keyword_model_path}")
         logger.debug(f"Keyword model exists: {os.path.exists(keyword_model_path)}")
 
-        # Initialize AudioCapture with the event handler
-        logger.debug("Initializing AudioCapture")
+        # Initialize AudioCapture with low-latency configuration
+        logger.debug("Initializing AudioCapture with low-latency config")
+        low_latency_config = get_low_latency_config()
         audio_capture = AudioCapture(
             event_handler=audio_capture_event_handler,
             sample_rate=24000,
             channels=1,
             frames_per_buffer=1024,
-            buffer_duration_sec=1.0,
+            buffer_duration_sec=low_latency_config.buffer_duration_sec,
             cross_fade_duration_ms=20,
             vad_parameters=vad_parameters,
-            enable_wave_capture=False,
+            enable_wave_capture=True,
+            streaming_mode=True,  # Enable streaming mode for low latency
+            config=low_latency_config,  # Use low-latency configuration
             # keyword_model_file=keyword_model_path,
         )
         logger.debug("AudioCapture initialized")

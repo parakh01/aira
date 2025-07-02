@@ -11,6 +11,8 @@ import tempfile
 import os
 import sys
 from pathlib import Path
+import openai
+import shutil
 
 # Add the parent directory to the path so we can import from src
 sys.path.append(str(Path(__file__).parent.parent))
@@ -23,12 +25,18 @@ from src.server.audio_utils import (
     validate_pcm_audio,
     split_audio_chunks
 )
+from src.server_calls import call_whisper_client
 from websockets.server import WebSocketServerProtocol
 from typing import Dict, Any
+from src.options.streaming_config import streaming_config
 # from tts_utils import create_basic_tts
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+
+# Import StreamingAudioProcessor from the dedicated module
+from src.server.streaming_processor import StreamingAudioProcessor
 
 
 class ProductionRealtimeServer(RealtimeWebSocketServer):
@@ -40,6 +48,10 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
     def __init__(self, host: str = "localhost", port: int = 8765, save_debug_audio: bool = True):
         super().__init__(host, port)
         self.save_debug_audio = save_debug_audio
+        
+        # Streaming processing support
+        self.streaming_processors = {}  # websocket -> streaming processor
+        self.enable_partial_responses = False  # Disable partial responses by default to avoid interrupting user
         
         # # Initialize TTS engine with auto-selection for best quality
         # self.tts_engine = create_basic_tts(
@@ -137,7 +149,7 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
         logger.info(f"🎤 Processing {len(audio_bytes)} bytes with ASR")
         
         # Option 1: OpenAI Whisper (local)
-        # return await self.whisper_transcribe(audio_bytes)
+        return await self.whisper_transcribe(audio_bytes)
         
         # Option 2: Azure Speech Services
         # return await self.azure_speech_transcribe(audio_bytes)
@@ -161,13 +173,36 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
                 temp_filename = temp_file.name
             
             # Process with Whisper (you need to install: pip install openai-whisper)
+            # Save audio to temp file already done above
+            # with open(temp_filename, "rb") as audio_file:
+            #     audio_data = audio_file.read()
+
+            # Move the temp file to the desired directory for saving audio
+            audio_save_dir = os.path.join(os.path.dirname(__file__), "audio_files")
+            os.makedirs(audio_save_dir, exist_ok=True)
+            saved_audio_path = os.path.join(audio_save_dir, f"whisper_input_{os.path.basename(temp_filename)}")
+            shutil.copy(temp_filename, saved_audio_path)
+            logger.info(f"Audio saved for Whisper transcription: {temp_filename}")
+
+            print("Starting the transcription with OpenAI Whisper API")
+
+            # Call OpenAI Whisper API (requires openai>=1.0.0 and API key set in env OPENAI_API_KEY)
+            response = "testing  - not using OpenAI API for now"
+            # response = await call_whisper_client(
+            #     model_name="whisper-1",
+            #     audio_file=temp_filename)
+            transcription = response
+            print(transcription)
+            # print("starting the transcription")
             # import whisper
-            # model = whisper.load_model("base")
+            # model = whisper.load_model("tiny.en")
             # result = model.transcribe(temp_filename)
             # transcription = result["text"]
+
+            # print(transcription)
             
-            # Mock for now
-            transcription = "Mock Whisper transcription"
+            # # Mock for now
+            # transcription = "Mock Whisper transcription"
             
             # Clean up temp file
             os.unlink(temp_filename)
@@ -296,7 +331,7 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
         })
         
         # Stream audio in chunks
-        audio_chunks = split_audio_chunks(audio_bytes, chunk_size_bytes=1024)
+        audio_chunks = split_audio_chunks(audio_bytes, chunk_size_bytes=streaming_config.audio_chunk_size)
         logger.info(f"🎵 Streaming audio in {len(audio_chunks)} chunks")
         
         for i, chunk in enumerate(audio_chunks):
@@ -312,8 +347,8 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
                 "delta": encoded_chunk
             })
             
-            # Small delay to simulate realistic streaming
-            await asyncio.sleep(0.01)
+            # Small delay to simulate realistic streaming - use config
+            await asyncio.sleep(streaming_config.response_delay_ms / 1000.0)
         
         # Send transcript
         if transcript:
@@ -404,6 +439,8 @@ def main():
         
         # Keep running
         import time
+
+
         while True:
             time.sleep(1)
             

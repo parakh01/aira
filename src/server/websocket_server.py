@@ -30,6 +30,9 @@ class RealtimeWebSocketServer:
         # Audio buffer management - per client
         self.client_audio_buffers: Dict[WebSocketServerProtocol, List[str]] = {}
         
+        # Streaming processors - per client
+        self.streaming_processors: Dict[WebSocketServerProtocol, Any] = {}
+        
     def start_server(self):
         """Start the WebSocket server in a separate thread."""
         if self._running:
@@ -121,6 +124,9 @@ class RealtimeWebSocketServer:
             # Clean up audio buffer for this client
             if websocket in self.client_audio_buffers:
                 del self.client_audio_buffers[websocket]
+            # Clean up streaming processor for this client
+            if hasattr(self, 'streaming_processors') and websocket in self.streaming_processors:
+                del self.streaming_processors[websocket]
             
     async def process_message(self, websocket: WebSocketServerProtocol, message: str):
         """Process incoming message from client."""
@@ -184,12 +190,41 @@ class RealtimeWebSocketServer:
                 self.client_audio_buffers[websocket] = []
             self.client_audio_buffers[websocket].append(audio_data)
             logger.debug(f"Appended audio data: {len(audio_data)} characters. Total chunks: {len(self.client_audio_buffers[websocket])}")
+            
+            # Check if this server supports streaming processing
+            if hasattr(self, 'streaming_processors'):
+                # Initialize streaming processor if not exists
+                if websocket not in self.streaming_processors:
+                    try:
+                        from src.server.streaming_processor import StreamingAudioProcessor
+                    except ImportError:
+                        from .streaming_processor import StreamingAudioProcessor
+                    
+                    # Import streaming config
+                    try:
+                        from src.options.streaming_config import streaming_config
+                    except ImportError:
+                        from ..options.streaming_config import streaming_config
+                    
+                    # Check if server has streaming configuration
+                    enable_partial_responses = getattr(self, 'enable_partial_responses', False)
+                    self.streaming_processors[websocket] = StreamingAudioProcessor(
+                        websocket, self, enable_partial_responses=enable_partial_responses,
+                        config=streaming_config
+                    )
+                
+                # Add chunk to streaming processor
+                await self.streaming_processors[websocket].add_audio_chunk(audio_data)
         else:
             logger.warning("Received empty audio data in append event")
         
     async def handle_audio_buffer_commit(self, websocket: WebSocketServerProtocol, event: Dict[str, Any]):
         """Handle input_audio_buffer.commit event."""
         logger.info("Handling input_audio_buffer.commit")
+        
+        # Finalize streaming processor if exists
+        if hasattr(self, 'streaming_processors') and websocket in self.streaming_processors:
+            await self.streaming_processors[websocket].finalize()
         
         # Generate item_id for the committed audio
         item_id = f"item_{self.generate_event_id()}"
@@ -212,9 +247,9 @@ class RealtimeWebSocketServer:
         }
         await self.send_event(websocket, speech_stopped_event)
         
-        # Process the committed audio buffer
-        # This is where you'd call your ASR, LLM, and TTS pipeline
-        await self.process_audio_and_respond(websocket, item_id)
+        # Process the committed audio buffer (fallback for non-streaming)
+        if not (hasattr(self, 'streaming_processors') and websocket in self.streaming_processors):
+            await self.process_audio_and_respond(websocket, item_id)
         
     async def handle_audio_buffer_clear(self, websocket: WebSocketServerProtocol, event: Dict[str, Any]):
         """Handle input_audio_buffer.clear event."""
