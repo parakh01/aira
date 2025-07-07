@@ -44,7 +44,7 @@ MAX_AUDIO_BUFFER_DURATION = 10.0         # Maximum buffer duration before forced
 
 # VAD settings for streaming
 STREAMING_MIN_SILENCE_DURATION = 1.5     # Shorter silence detection for responsiveness  
-STREAMING_BUFFER_DURATION_SEC = 2.0      # Smaller buffer for streaming
+STREAMING_BUFFER_DURATION_SEC = 2.5      # Increased buffer for capturing pre-speech audio
 
 # ========================================================================
 # QUALITY VS LATENCY TRADE-OFFS

@@ -20,6 +20,15 @@ from src.options.streaming_config import streaming_config, get_low_latency_confi
 
 
 
+from src.client.raspberry_pi_audio_factory import create_raspberry_pi_audio_capture, create_raspberry_pi_audio_player
+
+
+audio_player = create_raspberry_pi_audio_player(
+    min_buffer_fill=3,
+    enable_wave_capture=False
+)
+
+
 logging_level = logging.INFO  # Set the logging level to DEBUG for detailed output
 # Configure logging - CHANGED TO DEBUG
 logging.basicConfig(
@@ -338,10 +347,15 @@ def main():
 
         # Initialize AudioPlayer with proper configuration for realtime audio
         logger.debug("Initializing AudioPlayer")
-        audio_player = AudioPlayer(
-            enable_wave_capture=False, 
-            sample_rate=24000,  # Match server's output format
-            min_buffer_fill=2   # Reduce latency with smaller buffer
+        # audio_player = AudioPlayer(
+        #     enable_wave_capture=False, 
+        #     sample_rate=24000,  # Match server's output format
+        #     min_buffer_fill=2   # Reduce latency with smaller buffer
+        # )
+        audio_player = create_raspberry_pi_audio_player(
+            min_buffer_fill=2,
+            enable_wave_capture=False,
+            sample_rate=24000
         )
         logger.debug("AudioPlayer initialized")
 
@@ -420,18 +434,31 @@ def main():
         # Initialize AudioCapture with low-latency configuration
         logger.debug("Initializing AudioCapture with low-latency config")
         low_latency_config = get_low_latency_config()
-        audio_capture = AudioCapture(
+        # audio_capture = AudioCapture(
+        #     event_handler=audio_capture_event_handler,
+        #     sample_rate=24000,
+        #     channels=1,
+        #     frames_per_buffer=1024,
+        #     buffer_duration_sec=low_latency_config.buffer_duration_sec,
+        #     cross_fade_duration_ms=20,
+        #     vad_parameters=vad_parameters,
+        #     enable_wave_capture=True,
+        #     streaming_mode=True,  # Enable streaming mode for low latency
+        #     config=low_latency_config,  # Use low-latency configuration
+        #     # keyword_model_file=keyword_model_path,
+        # )
+        # Raspberry Pi specific initialization
+        audio_capture = create_raspberry_pi_audio_capture(
             event_handler=audio_capture_event_handler,
+            vad_parameters=vad_parameters,
+            enable_wave_capture=True,
+            streaming_mode=True, # Enable streaming mode for low latency
             sample_rate=24000,
             channels=1,
             frames_per_buffer=1024,
             buffer_duration_sec=low_latency_config.buffer_duration_sec,
             cross_fade_duration_ms=20,
-            vad_parameters=vad_parameters,
-            enable_wave_capture=True,
-            streaming_mode=True,  # Enable streaming mode for low latency
-            config=low_latency_config,  # Use low-latency configuration
-            # keyword_model_file=keyword_model_path,
+            config=low_latency_config,
         )
         logger.debug("AudioCapture initialized")
 

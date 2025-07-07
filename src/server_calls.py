@@ -1,9 +1,11 @@
 from openai import OpenAI
 import os
 import io  # Add this import for BytesIO
+import tempfile  # Add this import for temporary files
 from collections import deque
 import json
 from utils import dict_list_to_space_separated_str, convert_json_to_dict
+from src.server.audio_utils import pcm_to_wav_bytes
 
 # Initialize OpenAI client only if API key is available
 try:
@@ -80,29 +82,36 @@ class LLMCall():
         return response
 
 
-async def call_whisper_client(model_name, audio_bytes):
+async def call_whisper_client(model_name, audio_file, language=None):
     """
     Calls the Whisper client to transcribe the audio data.
     
     :param model_name: The name of the Whisper model to use.
-    :param audio_bytes: The audio data as bytes.
+    :param audio_file: The temporary file containing audio data in WAV format.
+    :param language: Optional language code for transcription (e.g., 'en', 'es', 'fr'). None for auto-detect.
     :return: The transcription of the audio.
     """
     try:
         if client is None:
             print("OpenAI client not available, returning mock transcription")
             return "Mock transcription - OpenAI client not configured"
-            
-        # Create a file-like object from bytes
-        audio_file = io.BytesIO(audio_bytes)
-        audio_file.name = "audio.wav"  # OpenAI requires a filename attribute
         
-        # Use the OpenAI client to transcribe the audio file    
-        response = client.audio.transcriptions.create(
-            model=model_name,
-            file=audio_file,
-            response_format="text"
-        )
+        # Open the temporary file for transcription
+        # Note: audio_file should already be in WAV format from pcm_to_wav_bytes conversion
+        with open(audio_file.name, 'rb') as audio_file_handle:
+            # Prepare transcription call parameters
+            transcription_kwargs = {
+                "model": model_name,
+                "file": audio_file_handle,
+                "response_format": "text"
+            }
+            
+            # Add language parameter if specified
+            # if language:
+            #     transcription_kwargs["language"] = language
+            #     print(f"Using language setting: {language}")
+            
+            response = client.audio.transcriptions.create(**transcription_kwargs)
         return response
     except Exception as e:
         print(f"Error calling Whisper client: {e}")

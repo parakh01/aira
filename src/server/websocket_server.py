@@ -33,6 +33,11 @@ class RealtimeWebSocketServer:
         # Streaming processors - per client
         self.streaming_processors: Dict[WebSocketServerProtocol, Any] = {}
         
+        # CLIENT-SPECIFIC INFORMATION STORAGE
+        self.client_sessions: Dict[WebSocketServerProtocol, Dict[str, Any]] = {}
+        self.client_preferences: Dict[WebSocketServerProtocol, Dict[str, Any]] = {}
+        self.client_metadata: Dict[WebSocketServerProtocol, Dict[str, Any]] = {}
+        
     def start_server(self):
         """Start the WebSocket server in a separate thread."""
         if self._running:
@@ -109,6 +114,36 @@ class RealtimeWebSocketServer:
         # Initialize audio buffer for this client
         self.client_audio_buffers[websocket] = []
         
+        # Initialize client-specific information storage
+        self.client_sessions[websocket] = {}
+        self.client_preferences[websocket] = {}
+        
+        # Safely access request headers
+        user_agent = "unknown"
+        origin = "unknown"
+        try:
+            # Try different ways to access headers depending on websockets version
+            if hasattr(websocket, 'request_headers'):
+                user_agent = websocket.request_headers.get("User-Agent", "unknown")
+                origin = websocket.request_headers.get("Origin", "unknown")
+            elif hasattr(websocket, 'request') and hasattr(websocket.request, 'headers'):
+                user_agent = websocket.request.headers.get("User-Agent", "unknown")
+                origin = websocket.request.headers.get("Origin", "unknown")
+            elif hasattr(websocket, 'extra_headers'):
+                headers_dict = dict(websocket.extra_headers) if websocket.extra_headers else {}
+                user_agent = headers_dict.get("User-Agent", "unknown")
+                origin = headers_dict.get("Origin", "unknown")
+        except Exception as e:
+            logger.debug(f"Could not access request headers: {e}")
+        
+        self.client_metadata[websocket] = {
+            "connection_time": datetime.now().isoformat(),
+            "remote_address": str(websocket.remote_address),
+            "session_id": self.generate_event_id(),
+            "user_agent": user_agent,
+            "origin": origin
+        }
+        
         # Send session.created event when client connects
         await self.send_session_created(websocket)
         
@@ -127,6 +162,13 @@ class RealtimeWebSocketServer:
             # Clean up streaming processor for this client
             if hasattr(self, 'streaming_processors') and websocket in self.streaming_processors:
                 del self.streaming_processors[websocket]
+            # Clean up client-specific information
+            if websocket in self.client_sessions:
+                del self.client_sessions[websocket]
+            if websocket in self.client_preferences:
+                del self.client_preferences[websocket]
+            if websocket in self.client_metadata:
+                del self.client_metadata[websocket]
             
     async def process_message(self, websocket: WebSocketServerProtocol, message: str):
         """Process incoming message from client."""
@@ -171,11 +213,31 @@ class RealtimeWebSocketServer:
         """Handle session.update event."""
         logger.info("Handling session.update")
         
+        # Parse and store client-specific session information
+        session_data = event.get("session", {})
+        
+        # Initialize client session if not exists
+        if websocket not in self.client_sessions:
+            self.client_sessions[websocket] = {}
+        
+        # Update session data
+        self.client_sessions[websocket].update(session_data)
+        
+        # Parse client-specific preferences from session data
+        self._parse_client_preferences(websocket, session_data)
+        
+        # Log client information for debugging
+        logger.info(f"Client {websocket.remote_address} session updated:")
+        logger.info(f"  - Model: {session_data.get('model', 'default')}")
+        logger.info(f"  - Voice: {session_data.get('voice', 'default')}")
+        logger.info(f"  - Instructions: {session_data.get('instructions', 'default')}")
+        logger.info(f"  - Temperature: {session_data.get('temperature', 0.8)}")
+        
         # Echo back the session configuration
         response = {
             "event_id": self.generate_event_id(),
             "type": "session.updated",
-            "session": event.get("session", {})
+            "session": session_data
         }
         await self.send_event(websocket, response)
         
@@ -206,11 +268,18 @@ class RealtimeWebSocketServer:
                     except ImportError:
                         from ..options.streaming_config import streaming_config
                     
+                    # Get client-specific preferences
+                    client_prefs = self.get_client_preferences(websocket)
+                    
                     # Check if server has streaming configuration
                     enable_partial_responses = getattr(self, 'enable_partial_responses', False)
+                    
+                    # Create streaming processor with client-specific config
                     self.streaming_processors[websocket] = StreamingAudioProcessor(
-                        websocket, self, enable_partial_responses=enable_partial_responses,
-                        config=streaming_config
+                        websocket, self, 
+                        enable_partial_responses=enable_partial_responses,
+                        config=streaming_config,
+                        client_preferences=client_prefs  # Pass client preferences
                     )
                 
                 # Add chunk to streaming processor
@@ -355,19 +424,34 @@ class RealtimeWebSocketServer:
         """
         logger.info("Processing audio and generating response")
         
+        # Get client-specific information
+        client_prefs = self.get_client_preferences(websocket)
+        client_metadata = self.get_client_metadata(websocket)
+        
+        logger.info(f"Processing audio for client {client_metadata.get('remote_address', 'unknown')}")
+        logger.info(f"Client preferences: Model={client_prefs.get('model', 'default')}, "
+                   f"Voice={client_prefs.get('voice', 'default')}, "
+                   f"Temperature={client_prefs.get('temperature', 0.8)}")
+        
         # Get the committed audio buffer
         audio_buffer = self.get_committed_audio_buffer(websocket)
         
-        # TODO: Implement your processing pipeline here
-        # 1. ASR: Convert audio to text
+        # TODO: Use client-specific preferences in your processing pipeline
+        # 1. ASR: Convert audio to text (can use client's input_audio_format)
+        # audio_format = client_prefs.get('input_audio_format', 'pcm16')
         # audio_bytes = base64.b64decode(audio_buffer) if audio_buffer else b''
-        # text = your_asr_function(audio_bytes)
+        # text = your_asr_function(audio_bytes, format=audio_format)
         
-        # 2. LLM: Generate response text
-        # response_text = your_llm_function(text)
+        # 2. LLM: Generate response text (use client's model, temperature, instructions)
+        # model = client_prefs.get('model', 'gpt-4o-realtime-preview')
+        # temperature = client_prefs.get('temperature', 0.8)
+        # instructions = client_prefs.get('instructions', 'You are a helpful assistant.')
+        # response_text = your_llm_function(text, model=model, temperature=temperature, instructions=instructions)
         
-        # 3. TTS: Convert response text to audio
-        # audio_response = your_tts_function(response_text)
+        # 3. TTS: Convert response text to audio (use client's voice and output_audio_format)
+        # voice = client_prefs.get('voice', 'alloy')
+        # output_format = client_prefs.get('output_audio_format', 'pcm16')
+        # audio_response = your_tts_function(response_text, voice=voice, format=output_format)
         
         # Log what we have
         if audio_buffer:
@@ -406,14 +490,23 @@ class RealtimeWebSocketServer:
             }
         })
         
-        # Simulate audio response
-        await self.send_mock_audio_response(websocket, response_id, output_item_id)
+        # Simulate audio response using client preferences
+        await self.send_mock_audio_response(websocket, response_id, output_item_id, client_prefs)
         
         # Clear the buffer after processing
         self.clear_audio_buffer(websocket)
         
-    async def send_mock_audio_response(self, websocket: WebSocketServerProtocol, response_id: str, item_id: str):
-        """Send a mock audio response."""
+    async def send_mock_audio_response(self, websocket: WebSocketServerProtocol, response_id: str, item_id: str, client_prefs: Dict[str, Any] = None):
+        """Send a mock audio response using client-specific preferences."""
+        if client_prefs is None:
+            client_prefs = self.get_client_preferences(websocket)
+            
+        # Use client's preferred voice and format
+        voice = client_prefs.get('voice', 'alloy')
+        output_format = client_prefs.get('output_audio_format', 'pcm16')
+        
+        logger.info(f"Sending mock audio response with voice={voice}, format={output_format}")
+        
         # Add audio content part
         await self.send_event(websocket, {
             "event_id": self.generate_event_id(),
@@ -428,7 +521,10 @@ class RealtimeWebSocketServer:
             }
         })
         
-        # Send audio delta (mock)
+        # Send audio delta (mock) - customize based on client preferences
+        mock_response = f"Hello from server using {voice} voice"
+        mock_audio_b64 = base64.b64encode(mock_response.encode()).decode()
+        
         await self.send_event(websocket, {
             "event_id": self.generate_event_id(),
             "type": "response.audio.delta",
@@ -436,7 +532,7 @@ class RealtimeWebSocketServer:
             "item_id": item_id,
             "output_index": 0,
             "content_index": 0,
-            "delta": "SGVsbG8gZnJvbSBzZXJ2ZXI="  # Base64 encoded "Hello from server"
+            "delta": mock_audio_b64
         })
         
         # Send audio done
@@ -463,8 +559,10 @@ class RealtimeWebSocketServer:
         
     async def generate_response(self, websocket: WebSocketServerProtocol, response_id: str):
         """Generate a complete response (placeholder for your logic)."""
+        # Get client preferences for response generation
+        client_prefs = self.get_client_preferences(websocket)
         # This is where you'll implement your full response generation
-        await self.send_mock_audio_response(websocket, response_id, f"item_{self.generate_event_id()}")
+        await self.send_mock_audio_response(websocket, response_id, f"item_{self.generate_event_id()}", client_prefs)
         
     async def send_session_created(self, websocket: WebSocketServerProtocol):
         """Send session.created event when client connects."""
@@ -587,7 +685,52 @@ class RealtimeWebSocketServer:
             "total_size": total_size,
             "status": "ready" if chunks else "empty"
         }
-
+    
+    def _parse_client_preferences(self, websocket: WebSocketServerProtocol, session_data: Dict[str, Any]):
+        """Parse and store client-specific preferences from session data."""
+        if websocket not in self.client_preferences:
+            self.client_preferences[websocket] = {}
+            
+        preferences = self.client_preferences[websocket]
+        
+        # Extract and store various client preferences
+        preferences.update({
+            "model": session_data.get("model", "gpt-4o-realtime-preview"),
+            "voice": session_data.get("voice", "alloy"),
+            "instructions": session_data.get("instructions", "You are a helpful assistant."),
+            "temperature": session_data.get("temperature", 0.8),
+            "max_output_tokens": session_data.get("max_output_tokens"),
+            "max_response_output_tokens": session_data.get("max_response_output_tokens"),
+            "modalities": session_data.get("modalities", ["text", "audio"]),
+            "input_audio_format": session_data.get("input_audio_format", "pcm16"),
+            "output_audio_format": session_data.get("output_audio_format", "pcm16"),
+            "turn_detection": session_data.get("turn_detection", {}),
+            "tools": session_data.get("tools", []),
+            "tool_choice": session_data.get("tool_choice", "auto"),
+            # Additional client-specific fields for ASR/LLM/TTS customization
+            "language": session_data.get("language"),
+            "asr_model": session_data.get("asr_model"),
+            "speed": session_data.get("speed", 1.0)
+        })
+        
+        # Parse custom client-specific fields (if any)
+        custom_fields = session_data.get("custom", {})
+        if custom_fields:
+            preferences["custom"] = custom_fields
+            logger.info(f"Client {websocket.remote_address} custom preferences: {custom_fields}")
+    
+    def get_client_preferences(self, websocket: WebSocketServerProtocol) -> Dict[str, Any]:
+        """Get stored preferences for a specific client."""
+        return self.client_preferences.get(websocket, {})
+    
+    def get_client_metadata(self, websocket: WebSocketServerProtocol) -> Dict[str, Any]:
+        """Get metadata for a specific client."""
+        return self.client_metadata.get(websocket, {})
+    
+    def get_client_session(self, websocket: WebSocketServerProtocol) -> Dict[str, Any]:
+        """Get session data for a specific client."""
+        return self.client_sessions.get(websocket, {})
+    
 
 # Example usage
 if __name__ == "__main__":

@@ -20,13 +20,16 @@ class StreamingAudioProcessor:
     Processes streaming audio chunks in real-time for lower latency.
     """
     
-    def __init__(self, websocket, server, sample_rate=24000, enable_partial_responses=False, config=None):
+    def __init__(self, websocket, server, sample_rate=24000, enable_partial_responses=False, config=None, client_preferences=None):
         self.websocket = websocket
         self.server = server
         self.sample_rate = sample_rate
         self.audio_chunks = []
         self.total_audio_bytes = 0
         self.last_process_time = 0
+        
+        # Store client-specific preferences
+        self.client_preferences = client_preferences or {}
         
         # Use provided config or default
         self.config = config or streaming_config
@@ -39,6 +42,27 @@ class StreamingAudioProcessor:
         self.start_time = time.time()  # Track session start time for latency monitoring
         self.processing_count = 0      # Track number of processing cycles
         self.speech_in_progress = False  # Track if speech is currently in progress
+        
+        # Log client preferences for debugging
+        if self.client_preferences:
+            logger.info(f"StreamingAudioProcessor initialized with client preferences:")
+            logger.info(f"  - Model: {self.client_preferences.get('model', 'default')}")
+            logger.info(f"  - Voice: {self.client_preferences.get('voice', 'default')}")
+            logger.info(f"  - Input format: {self.client_preferences.get('input_audio_format', 'pcm16')}")
+            logger.info(f"  - Output format: {self.client_preferences.get('output_audio_format', 'pcm16')}")
+            custom_prefs = self.client_preferences.get('custom', {})
+            if custom_prefs:
+                logger.info(f"  - Custom preferences: {custom_prefs}")
+    
+    def _method_accepts_client_prefs(self, method):
+        """Check if a method accepts client_preferences parameter."""
+        import inspect
+        try:
+            sig = inspect.signature(method)
+            return 'client_preferences' in sig.parameters
+        except Exception as e:
+            logger.debug(f"Could not inspect method signature: {e}")
+            return False
         
     async def add_audio_chunk(self, audio_chunk: str):
         """Add new audio chunk and accumulate for full audio processing only."""
@@ -83,7 +107,13 @@ class StreamingAudioProcessor:
             # Send incremental transcription while user is speaking
             if hasattr(self.server, 'process_with_asr'):
                 asr_start_time = time.time()
-                text = await self.server.process_with_asr(audio_bytes)
+                
+                # Pass client preferences to ASR if the method supports it
+                if self._method_accepts_client_prefs(self.server.process_with_asr):
+                    text = await self.server.process_with_asr(audio_bytes, client_preferences=self.client_preferences)
+                else:
+                    text = await self.server.process_with_asr(audio_bytes)
+                    
                 asr_latency = time.time() - asr_start_time
                 
                 if text.strip() and text != self.last_transcription:
@@ -97,13 +127,25 @@ class StreamingAudioProcessor:
                     # Generate partial response only if enabled (to avoid interrupting user)
                     if self.enable_partial_responses and hasattr(self.server, 'process_with_llm'):
                         llm_start_time = time.time()
-                        response_text = await self.server.process_with_llm(f"Based on partial input: {text}")
+                        
+                        # Pass client preferences to LLM if the method supports it
+                        if self._method_accepts_client_prefs(self.server.process_with_llm):
+                            response_text = await self.server.process_with_llm(f"Based on partial input: {text}", client_preferences=self.client_preferences)
+                        else:
+                            response_text = await self.server.process_with_llm(f"Based on partial input: {text}")
+                            
                         llm_latency = time.time() - llm_start_time
                         
                         # Generate and stream TTS for partial response
                         if response_text.strip() and hasattr(self.server, 'process_with_tts'):
                             tts_start_time = time.time()
-                            audio_response = await self.server.process_with_tts(response_text)
+                            
+                            # Pass client preferences to TTS if the method supports it
+                            if self._method_accepts_client_prefs(self.server.process_with_tts):
+                                audio_response = await self.server.process_with_tts(response_text, client_preferences=self.client_preferences)
+                            else:
+                                audio_response = await self.server.process_with_tts(response_text)
+                                
                             tts_latency = time.time() - tts_start_time
                             
                             if hasattr(self.server, 'send_streaming_audio_response'):
@@ -198,14 +240,21 @@ class StreamingAudioProcessor:
                 logger.info("🔤 Starting ASR processing for complete audio...")
                 asr_start_time = time.time()
                 
-                transcribed_text = await self.server.process_with_asr(audio_bytes)
+                # Pass client preferences to ASR if the method supports it
+                if self._method_accepts_client_prefs(self.server.process_with_asr):
+                    logger.debug("Passing client preferences to ASR")
+                    transcribed_text = await self.server.process_with_asr(audio_bytes, client_preferences=self.client_preferences)
+                else:
+                    transcribed_text = await self.server.process_with_asr(audio_bytes)
+                    
                 asr_latency = time.time() - asr_start_time
                 
                 if transcribed_text.strip():
                     logger.info(f"✅ ASR completed: '{transcribed_text}'")
                     logger.info(f"⚡ ASR processing time: {asr_latency:.2f}s")
                     
-                    # Send final transcription to client
+                    # Send final transcription to client 
+                    # TODO check if we are using the text in client, if not, handle this
                     await self._send_final_transcription(transcribed_text)
                     
                     # Process with LLM
@@ -213,7 +262,13 @@ class StreamingAudioProcessor:
                         logger.info("🧠 Starting LLM processing...")
                         llm_start_time = time.time()
                         
-                        response_text = await self.server.process_with_llm(transcribed_text)
+                        # Pass client preferences to LLM if the method supports it
+                        if self._method_accepts_client_prefs(self.server.process_with_llm):
+                            logger.debug("Passing client preferences to LLM")
+                            response_text = await self.server.process_with_llm(transcribed_text, client_preferences=self.client_preferences)
+                        else:
+                            response_text = await self.server.process_with_llm(transcribed_text)
+                            
                         llm_latency = time.time() - llm_start_time
                         
                         if response_text.strip():
@@ -225,7 +280,13 @@ class StreamingAudioProcessor:
                                 logger.info("🔊 Starting TTS processing...")
                                 tts_start_time = time.time()
                                 
-                                audio_response = await self.server.process_with_tts(response_text)
+                                # Pass client preferences to TTS if the method supports it
+                                if self._method_accepts_client_prefs(self.server.process_with_tts):
+                                    logger.debug("Passing client preferences to TTS")
+                                    audio_response = await self.server.process_with_tts(response_text, client_preferences=self.client_preferences)
+                                else:
+                                    audio_response = await self.server.process_with_tts(response_text)
+                                    
                                 tts_latency = time.time() - tts_start_time
                                 
                                 if audio_response:

@@ -11,7 +11,7 @@ from src.client.audio_capture import AudioCapture, AudioCaptureEventHandler
 from src.common.realtime_ai_events import *
 from src.client.realtime_ai_event_handler import RealtimeAIEventHandler
 from src.client.realtime_ai_client import RealtimeAIClient
-from src.utils.audio_stream_options import AudioStreamOptions
+from src.options.audio_stream_options import AudioStreamOptions
 from src.options.realtime_ai_options import RealtimeAIOptions
 
 
@@ -479,7 +479,7 @@ def main():
             sample_rate=24000,
             channels=1,
             frames_per_buffer=1024,
-            buffer_duration_sec=1.0,
+            buffer_duration_sec=1.5,  # Increased from 1.0 to capture more pre-speech audio
             cross_fade_duration_ms=20,
             vad_parameters=vad_parameters,
             enable_wave_capture=False,

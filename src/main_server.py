@@ -34,11 +34,6 @@ from src.options.streaming_config import streaming_config
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-
-# Import StreamingAudioProcessor from the dedicated module
-from src.server.streaming_processor import StreamingAudioProcessor
-
-
 class ProductionRealtimeServer(RealtimeWebSocketServer):
     """
     Production-ready realtime server with complete ASR/LLM/TTS integration.
@@ -141,15 +136,16 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
             self.clear_audio_buffer(websocket)
             logger.debug("🧹 Audio buffer cleared")
     
-    async def process_with_asr(self, audio_bytes: bytes) -> str:
+    async def process_with_asr(self, audio_bytes: bytes, client_preferences: Dict[str, Any] = None) -> str:
         """
         Process audio with ASR (Speech-to-Text).
         Replace this with your actual ASR implementation.
         """
+        client_preferences = client_preferences or {}
         logger.info(f"🎤 Processing {len(audio_bytes)} bytes with ASR")
         
         # Option 1: OpenAI Whisper (local)
-        return await self.whisper_transcribe(audio_bytes)
+        return await self.whisper_transcribe(audio_bytes, client_preferences)
         
         # Option 2: Azure Speech Services
         # return await self.azure_speech_transcribe(audio_bytes)
@@ -163,19 +159,25 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
         logger.info(f"🔤 Mock ASR result: {mock_text}")
         return mock_text
     
-    async def whisper_transcribe(self, audio_bytes: bytes) -> str:
-        """Example: OpenAI Whisper transcription."""
+    async def whisper_transcribe(self, audio_bytes: bytes, client_preferences: Dict[str, Any] = None) -> str:
+        """Example: OpenAI Whisper transcription with client preferences."""
+        client_preferences = client_preferences or {}
+
+        # Use client preferences for ASR processing
+        input_format = client_preferences.get('input_audio_format', 'pcm16')
+        model_name = client_preferences.get('asr_model', None) or 'gpt-4o-mini-transcribe'
+        language = client_preferences.get('language', None) or 'en'
+        
+        logger.debug(f"ASR preferences - Model: {model_name}, Format: {input_format}, Language: {language}")
+        
         try:
             # Save audio to temporary WAV file
             with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as temp_file:
-                wav_data = pcm_to_wav_bytes(audio_bytes)
+                wav_data = pcm_to_wav_bytes(audio_bytes, sample_rate=24000)
                 temp_file.write(wav_data)
+                temp_file.flush()
                 temp_filename = temp_file.name
-            
-            # Process with Whisper (you need to install: pip install openai-whisper)
-            # Save audio to temp file already done above
-            # with open(temp_filename, "rb") as audio_file:
-            #     audio_data = audio_file.read()
+        
 
             # Move the temp file to the desired directory for saving audio
             audio_save_dir = os.path.join(os.path.dirname(__file__), "audio_files")
@@ -183,26 +185,17 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
             saved_audio_path = os.path.join(audio_save_dir, f"whisper_input_{os.path.basename(temp_filename)}")
             shutil.copy(temp_filename, saved_audio_path)
             logger.info(f"Audio saved for Whisper transcription: {temp_filename}")
-
-            print("Starting the transcription with OpenAI Whisper API")
+            
+            logging.info("Starting the transcription with OpenAI Whisper API")
 
             # Call OpenAI Whisper API (requires openai>=1.0.0 and API key set in env OPENAI_API_KEY)
-            response = "testing  - not using OpenAI API for now"
-            # response = await call_whisper_client(
-            #     model_name="whisper-1",
-            #     audio_file=temp_filename)
+            # response = "testing  - not using OpenAI API for now"
+            response = await call_whisper_client(
+                # model_name="whisper-1",
+                model_name=model_name,
+                audio_file=temp_file,
+                language=language)
             transcription = response
-            print(transcription)
-            # print("starting the transcription")
-            # import whisper
-            # model = whisper.load_model("tiny.en")
-            # result = model.transcribe(temp_filename)
-            # transcription = result["text"]
-
-            # print(transcription)
-            
-            # # Mock for now
-            # transcription = "Mock Whisper transcription"
             
             # Clean up temp file
             os.unlink(temp_filename)
@@ -213,15 +206,26 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
             logger.error(f"Whisper transcription error: {e}")
             return "Transcription failed"
     
-    async def process_with_llm(self, text: str) -> str:
+    async def process_with_llm(self, text: str, client_preferences: Dict[str, Any] = None) -> str:
+        # TODO take the prompt input as well
         """
         Process transcribed text with LLM.
         Replace this with your actual LLM implementation.
         """
+        client_preferences = client_preferences or {}
         logger.info(f"🧠 Processing with LLM: '{text}'")
         
+        # Use client preferences for LLM processing
+        model = client_preferences.get('model', 'gpt-4o-realtime-preview')
+        temperature = client_preferences.get('temperature', 0.8)
+        instructions = client_preferences.get('instructions', 'You are a helpful assistant.')
+        max_tokens = client_preferences.get('max_response_output_tokens', 4096)
+        
+        logger.debug(f"LLM preferences - Model: {model}, Temperature: {temperature}, Max tokens: {max_tokens}")
+        logger.debug(f"Instructions: {instructions}")
+        
         # Option 1: OpenAI GPT
-        # return await self.openai_chat_completion(text)
+        # return await self.openai_chat_completion(text, model=model, temperature=temperature, instructions=instructions)
         
         # Option 2: Anthropic Claude
         # return await self.anthropic_completion(text)
@@ -231,16 +235,24 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
         
         # Mock implementation
         await asyncio.sleep(0.2)  # Simulate processing time
-        response = f"I understand you said: '{text}'. How can I help you with that?"
+        response = f"I understand you said: '{text}'. How can I help you with that? (Using {model} with temperature {temperature})"
         logger.info(f"🧠 Mock LLM response: {response}")
         return response
     
-    async def process_with_tts(self, text: str) -> bytes:
+    async def process_with_tts(self, text: str, client_preferences: Dict[str, Any] = None) -> bytes:
         """
         Convert text to speech with TTS.
         Now uses local TTS instead of API calls.
         """
+        client_preferences = client_preferences or {}
         logger.info(f"🔊 Converting to speech: '{text}'")
+        
+        # Use client preferences for TTS processing
+        voice = client_preferences.get('voice', 'alloy')
+        output_format = client_preferences.get('output_audio_format', 'pcm16')
+        speed = client_preferences.get('speed', 1.0)
+        
+        logger.debug(f"TTS preferences - Voice: {voice}, Format: {output_format}, Speed: {speed}")
         
         # Use basic TTS engine
         if True: # TODO - replace with actual condition to check if TTS engine is available
@@ -252,9 +264,9 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
                 logging.info(f"🔊 Read {len(audio_bytes)} bytes from test audio file with sample rate {samplerate}")
                 # with open("/Users/parakh/aira/src/server/file_example_WAV_1MG.wav", "rb") as f:
                 #     audio_bytes = f.read()
-                # audio_bytes = await self.tts_engine.text_to_audio_bytes(text)
+                # audio_bytes = await self.tts_engine.text_to_audio_bytes(text, voice=voice, format=output_format, speed=speed)
                 if audio_bytes is not None:
-                    logger.info(f"🔊 Generated {len(audio_bytes)} bytes of audio")
+                    logger.info(f"🔊 Generated {len(audio_bytes)} bytes of audio using voice '{voice}'")
                     return audio_bytes
                 else:
                     logger.warning("TTS returned empty audio, falling back to mock")
@@ -270,7 +282,7 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
         samples = int(24000 * duration_seconds)  # 24kHz sample rate
         mock_audio = b'\x00' * (samples * 2)  # 16-bit silence
         
-        logger.info(f"🔊 Generated {len(mock_audio)} bytes of mock audio ({duration_seconds}s)")
+        logger.info(f"🔊 Generated {len(mock_audio)} bytes of mock audio ({duration_seconds}s) using voice '{voice}'")
         return mock_audio
     
     async def send_complete_response(self, websocket: WebSocketServerProtocol, item_id: str, 

@@ -77,13 +77,14 @@ class AudioCapture:
         sample_rate: int = RATE,
         channels: int = CHANNELS,
         frames_per_buffer: int = FRAMES_PER_BUFFER,
-        buffer_duration_sec: float = 1.0,
+        buffer_duration_sec: float = 1.5,  # Increased to capture more pre-speech audio
         cross_fade_duration_ms: int = 20,
         vad_parameters: Optional[dict] = None,
         enable_wave_capture: bool = False,
         keyword_model_file: Optional[str] = None,
         streaming_mode: bool = False,  # Enable streaming mode
-        config: Optional[StreamingConfig] = None  # Optional config override
+        config: Optional[StreamingConfig] = None,  # Optional config override
+        input_device_index: Optional[int] = None  # Specify input device index
     ):
         """
         Initializes the AudioCapture instance.
@@ -98,6 +99,8 @@ class AudioCapture:
         :param enable_wave_capture: Flag to enable wave file capture.
         :param keyword_model_file: Path to the keyword recognition model file.
         :param streaming_mode: If True, streams audio continuously instead of buffering
+        :param config: Optional config override
+        :param input_device_index: Specific input device index to use. None for default.
         """
         self.event_handler = event_handler
         self.sample_rate = sample_rate
@@ -105,6 +108,7 @@ class AudioCapture:
         self.frames_per_buffer = frames_per_buffer
         self.cross_fade_duration_ms = cross_fade_duration_ms
         self.enable_wave_capture = enable_wave_capture
+        self.input_device_index = input_device_index
         
         # Use provided config or default
         self.config = config or streaming_config
@@ -212,11 +216,12 @@ class AudioCapture:
                 rate=self.sample_rate,
                 input=True,
                 frames_per_buffer=self.frames_per_buffer,
-                stream_callback=self.handle_input_audio
+                stream_callback=self.handle_input_audio,
+                input_device_index=self.input_device_index
             )
             self.stream.start_stream()
             self.is_running = True
-            logger.info("Audio stream started.")
+            logger.info(f"Audio stream started with input device index: {self.input_device_index}")
         except Exception as e:
             logger.error(f"Failed to initialize PyAudio Input Stream: {e}")
             self.is_running = False
@@ -358,6 +363,12 @@ class AudioCapture:
             logger.error(f"Error processing VAD: {e}")
             speech_detected, is_speech = False, False
 
+        # CRITICAL FIX: Always update the audio buffer with ALL incoming chunks
+        # This ensures we maintain proper historical context AND include speech-triggering chunks
+        self.buffer_pointer = self._update_buffer(
+            audio_data, self.audio_buffer, self.buffer_pointer, self.buffer_size
+        )
+
         # CRITICAL FIX: Check if keyword was detected recently
         if self._keyword_detected_flag and speech_detected and is_speech:
             logger.info("Keyword was detected and new speech started - treating as conversation")
@@ -378,44 +389,24 @@ class AudioCapture:
                         self.event_handler.on_speech_start()
                         self._stream_audio_chunk(audio_data)
                     else:
-                        # Original buffered approach
-                        self.buffer_pointer = self._update_buffer(
-                            audio_data, self.audio_buffer, self.buffer_pointer, self.buffer_size
-                        )
-                        current_buffer = self._get_buffer_content(
+                        # CRITICAL FIX FOR MISSING FIRST MILLISECONDS:
+                        # Get the complete buffer content which now includes the speech-triggering chunk
+                        # since we updated the buffer above with the current audio chunk
+                        complete_audio = self._get_buffer_content(
                             self.audio_buffer, self.buffer_pointer, self.buffer_size
                         ).copy()
 
-                        fade_length = min(
-                            self.cross_fade_samples, len(current_buffer), len(audio_data)
-                        )
-                        if fade_length > 0:
-                            fade_out = np.linspace(1.0, 0.0, fade_length, dtype=np.float32)
-                            fade_in = np.linspace(0.0, 1.0, fade_length, dtype=np.float32)
-
-                            buffer_fade_section = current_buffer[-fade_length:].astype(np.float32)
-                            audio_fade_section = audio_data[:fade_length].astype(np.float32)
-
-                            faded_buffer_section = buffer_fade_section * fade_out
-                            faded_audio_section = audio_fade_section * fade_in
-
-                            current_buffer[-fade_length:] = np.round(faded_buffer_section).astype(np.int16)
-                            audio_data[:fade_length] = np.round(faded_audio_section).astype(np.int16)
-
-                            combined_audio = np.concatenate((current_buffer, audio_data))
-                        else:
-                            combined_audio = audio_data
-
-                        logger.info("Sending buffered audio to client via event handler...")
+                        # Send the complete audio including pre-speech context + triggering chunk
+                        logger.info(f"Sending complete audio to client: {len(complete_audio)} samples ({len(complete_audio)/self.sample_rate:.2f}s)")
                         self.event_handler.on_speech_start()
-                        self.event_handler.send_audio_data(combined_audio.tobytes())
+                        self.event_handler.send_audio_data(complete_audio.tobytes())
                         
                     if self.enable_wave_capture and self.wave_file:
                         try:
                             if self.streaming_mode:
                                 self.wave_file.writeframes(audio_data.tobytes())
                             else:
-                                self.wave_file.writeframes(combined_audio.tobytes())
+                                self.wave_file.writeframes(complete_audio.tobytes())
                         except Exception as e:
                             logger.error(f"Error writing to wave file: {e}")
                     self.speech_started = True
@@ -451,11 +442,6 @@ class AudioCapture:
                         self._restart_keyword_recognizer = False
                     except Exception as e:
                         logger.error(f"Error restarting keyword recognizer: {e}")
-
-        if self.vad:
-            self.buffer_pointer = self._update_buffer(
-                audio_data, self.audio_buffer, self.buffer_pointer, self.buffer_size
-            )
 
         return (None, pyaudio.paContinue)
 
