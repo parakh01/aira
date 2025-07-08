@@ -8,14 +8,20 @@ import websocket  # pip install websocket-client
 # Handle imports for different execution contexts
 try:
     from ..options.realtime_ai_options import RealtimeAIOptions
+    from ..common.colored_logging import get_colored_logger
 except ImportError:
     # Fallback for when running as script
     import sys
     from pathlib import Path
     sys.path.append(str(Path(__file__).parent.parent))
     from options.realtime_ai_options import RealtimeAIOptions
+    try:
+        from common.colored_logging import get_colored_logger
+    except ImportError:
+        def get_colored_logger(name, level=None):
+            return logging.getLogger(name)
 
-logger = logging.getLogger(__name__)
+logger = get_colored_logger(__name__)
 
 
 class WebSocketManager:

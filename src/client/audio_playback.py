@@ -13,7 +13,17 @@ CHANNELS = 1
 RATE = 24000  # Default sample rate (will be auto-detected from audio)
 FRAMES_PER_BUFFER = 1024
 
-logger = logging.getLogger(__name__)
+try:
+    from ..common.colored_logging import get_colored_logger
+except ImportError:
+    try:
+        from src.common.colored_logging import get_colored_logger
+    except ImportError:
+        import logging
+        def get_colored_logger(name, level=None):
+            return logging.getLogger(name)
+
+logger = get_colored_logger(__name__)
 
 
 class AudioPlayer:

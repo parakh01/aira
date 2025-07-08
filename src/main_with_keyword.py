@@ -16,21 +16,19 @@ from src.options.realtime_ai_options import RealtimeAIOptions
 
 
 
-logging_level = logging.DEBUG  # Set the logging level to DEBUG for detailed output
-# Configure logging - CHANGED TO DEBUG
-logging.basicConfig(
-    level=logging_level,  # Changed from INFO to DEBUG
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-    handlers=[logging.StreamHandler()]  # Streaming logs to the console
-)
+from src.common.colored_logging import setup_colored_logging, get_colored_logger
 
-# Specific loggers for mentioned packages - CHANGED TO DEBUG
-logging.getLogger("stt.audio_capture").setLevel(logging_level)  # Changed from ERROR to DEBUG
-logging.getLogger("tts.audio_playback").setLevel(logging_level)  # Changed from ERROR to DEBUG
-logging.getLogger("utils.vad").setLevel(logging_level)  # Changed from ERROR to DEBUG
+logging_level = logging.DEBUG  # Set the logging level to DEBUG for detailed output
+# Setup colored logging
+setup_colored_logging(level=logging_level)
+
+# Specific loggers for mentioned packages
+logging.getLogger("stt.audio_capture").setLevel(logging_level)
+logging.getLogger("tts.audio_playback").setLevel(logging_level)
+logging.getLogger("utils.vad").setLevel(logging_level)
 
 # Root logger for general logging
-logger = logging.getLogger()
+logger = get_colored_logger(__name__, logging_level)
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 RESOURCES_DIR = SCRIPT_DIR / "resources"

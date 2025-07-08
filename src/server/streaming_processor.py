@@ -9,10 +9,16 @@ import time
 
 try:
     from src.options.streaming_config import streaming_config, StreamingConfig
+    from src.common.colored_logging import get_colored_logger
 except ImportError:
     from ..options.streaming_config import streaming_config, StreamingConfig
+    try:
+        from ..common.colored_logging import get_colored_logger
+    except ImportError:
+        def get_colored_logger(name, level=None):
+            return logging.getLogger(name)
 
-logger = logging.getLogger(__name__)
+logger = get_colored_logger(__name__)
 
 
 class StreamingAudioProcessor:
@@ -265,7 +271,7 @@ class StreamingAudioProcessor:
                         # Pass client preferences to LLM if the method supports it
                         if self._method_accepts_client_prefs(self.server.process_with_llm):
                             logger.debug("Passing client preferences to LLM")
-                            response_text = await self.server.process_with_llm(transcribed_text, client_preferences=self.client_preferences)
+                            response_text = await self.server.process_with_llm(transcribed_text, client_preferences=self.client_preferences, websocket=self.websocket)
                         else:
                             response_text = await self.server.process_with_llm(transcribed_text)
                             

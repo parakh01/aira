@@ -6,7 +6,6 @@ Real-time AI server components for WebSocket handling, audio processing, and con
 
 Components:
 - RealtimeWebSocketServer: Main WebSocket server implementation
-- WebSocketManager: WebSocket connection management
 - AudioUtils: Audio format conversion and processing utilities
 - GameGen: Game content generation engine
 - StoryGen: Story content generation engine
@@ -16,7 +15,6 @@ Components:
 try:
     # Core server components
     from .websocket_server import RealtimeWebSocketServer
-    from .web_socket_manager import WebSocketManager
 
     # Audio utilities
     from .audio_utils import (
@@ -38,7 +36,6 @@ except ImportError:
     sys.path.append(str(Path(__file__).parent))
     
     from websocket_server import RealtimeWebSocketServer
-    from web_socket_manager import WebSocketManager
     from audio_utils import (
         create_wav_file,
         save_audio_to_file,
@@ -53,7 +50,6 @@ except ImportError:
 __all__ = [
     # Core server
     'RealtimeWebSocketServer',
-    'WebSocketManager',
     
     # Audio utilities
     'create_wav_file',

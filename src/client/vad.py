@@ -5,7 +5,17 @@ import numpy as np
 import onnxruntime
 import resampy  # silero-vad only supports 8000 Hz and 16000 Hz sampling rates, use a lightweight resample lib to handle, https://github.com/snakers4/silero-vad
 
-logger = logging.getLogger(__name__)
+# Setup colored logging
+try:
+    from ..common.colored_logging import get_colored_logger
+except ImportError:
+    try:
+        from src.common.colored_logging import get_colored_logger
+    except ImportError:
+        def get_colored_logger(name, level=None):
+            return logging.getLogger(name)
+
+logger = get_colored_logger(__name__)
 
 
 class VoiceActivityDetector:

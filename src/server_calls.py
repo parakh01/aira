@@ -7,6 +7,16 @@ import json
 from utils import dict_list_to_space_separated_str, convert_json_to_dict
 from src.server.audio_utils import pcm_to_wav_bytes
 
+# Setup colored logging
+try:
+    from src.common.colored_logging import get_colored_logger
+except ImportError:
+    import logging
+    def get_colored_logger(name, level=None):
+        return logging.getLogger(name)
+
+logger = get_colored_logger(__name__)
+
 # Initialize OpenAI client only if API key is available
 try:
     client = OpenAI()
@@ -82,23 +92,23 @@ class LLMCall():
         return response
 
 
-async def call_whisper_client(model_name, audio_file, language=None):
+def call_whisper_client(audio_file_path, model_name="gpt-4o-mini-transcribe", language=None):
     """
     Calls the Whisper client to transcribe the audio data.
     
+    :param audio_file_path: Path to the temporary file containing audio data in WAV format.
     :param model_name: The name of the Whisper model to use.
-    :param audio_file: The temporary file containing audio data in WAV format.
     :param language: Optional language code for transcription (e.g., 'en', 'es', 'fr'). None for auto-detect.
     :return: The transcription of the audio.
     """
     try:
         if client is None:
-            print("OpenAI client not available, returning mock transcription")
+            logger.warning("OpenAI client not available, returning mock transcription")
             return "Mock transcription - OpenAI client not configured"
         
         # Open the temporary file for transcription
-        # Note: audio_file should already be in WAV format from pcm_to_wav_bytes conversion
-        with open(audio_file.name, 'rb') as audio_file_handle:
+        # Note: audio_file_path should already be in WAV format from pcm_to_wav_bytes conversion
+        with open(audio_file_path, 'rb') as audio_file_handle:
             # Prepare transcription call parameters
             transcription_kwargs = {
                 "model": model_name,
@@ -107,12 +117,52 @@ async def call_whisper_client(model_name, audio_file, language=None):
             }
             
             # Add language parameter if specified
-            # if language:
-            #     transcription_kwargs["language"] = language
-            #     print(f"Using language setting: {language}")
+            if language:
+                transcription_kwargs["language"] = language
+                logger.info(f"Using language setting: {language}")
             
             response = client.audio.transcriptions.create(**transcription_kwargs)
+            logger.info(f"Whisper transcription successful: {len(str(response))} characters")
+            
+            # TODO: Language detection validation
+            # from langdetect import detect
+            # detected_language = detect(response)
+            # if language and detected_language != language:
+            #     logger.warning(f"Expected language {language}, detected {detected_language}")
+
         return response
     except Exception as e:
-        print(f"Error calling Whisper client: {e}")
+        logger.error(f"Error calling Whisper client: {e}")
         return "Error in transcription"
+
+
+def call_model_with_prompt_simple(prompt: str, model_name: str = "gpt-4o-mini", user: str = "default") -> str:
+    """
+    Simple function to call LLM with a prompt. Used for input validation.
+    
+    :param prompt: The prompt to send to the model
+    :param model_name: The model to use
+    :param user: User identifier for tracking
+    :return: The model's response
+    """
+    try:
+        if client is None:
+            logger.warning("OpenAI client not available, returning safe fallback")
+            return '{"can_answer": "false", "answer": "reject", "confidence_score": 1.0}'
+        
+        response = client.chat.completions.create(
+            model=model_name,
+            user=user,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.2,
+            max_tokens=150  # Limit tokens for validation responses
+        )
+        
+        result = response.choices[0].message.content.strip()
+        logger.debug(f"LLM validation response: {result}")
+        return result
+        
+    except Exception as e:
+        logger.error(f"Error calling LLM for validation: {e}")
+        # Return safe fallback - reject when in doubt
+        return '{"can_answer": "false", "answer": "reject", "confidence_score": 1.0}'

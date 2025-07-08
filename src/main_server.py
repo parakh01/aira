@@ -27,12 +27,17 @@ from src.server.audio_utils import (
 )
 from src.server_calls import call_whisper_client
 from websockets.server import WebSocketServerProtocol
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 from src.options.streaming_config import streaming_config
+from src.common.colored_logging import setup_colored_logging, get_colored_logger
+from src.server.user_mapping import user_mapping_manager
+from src.server.user_profile import UserProfile
+from src.server.validate_prompt import InputValidator
 # from tts_utils import create_basic_tts
 
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
+# Setup colored logging
+setup_colored_logging(level=logging.INFO)
+logger = get_colored_logger(__name__)
 
 class ProductionRealtimeServer(RealtimeWebSocketServer):
     """
@@ -47,6 +52,10 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
         # Streaming processing support
         self.streaming_processors = {}  # websocket -> streaming processor
         self.enable_partial_responses = False  # Disable partial responses by default to avoid interrupting user
+        
+        # User mapping and validation
+        self.user_mapping_manager = user_mapping_manager
+        self.input_validators = {}  # websocket -> InputValidator instance
         
         # # Initialize TTS engine with auto-selection for best quality
         # self.tts_engine = create_basic_tts(
@@ -63,6 +72,55 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
         # Initialize your ASR/LLM clients here
         # self.asr_client = YourASRClient()
         # self.llm_client = YourLLMClient()
+    
+    def get_user_profile_for_client(self, websocket: WebSocketServerProtocol) -> Optional[UserProfile]:
+        """
+        Get the user profile for a specific client based on their device_name.
+        
+        Args:
+            websocket: The client websocket connection
+            
+        Returns:
+            UserProfile if found, None otherwise
+        """
+        client_prefs = self.get_client_preferences(websocket)
+        device_name = client_prefs.get('device_name')
+        
+        if device_name:
+            user_profile = self.user_mapping_manager.get_user_by_device_name(device_name)
+            if user_profile:
+                logger.info(f"👤 Found user profile for device '{device_name}': {user_profile.child_names[0]} (age {user_profile.child_ages[0]})")
+                return user_profile
+            else:
+                logger.warning(f"⚠️  No user profile found for device '{device_name}', using default")
+        else:
+            logger.warning("⚠️  No device_name provided by client, using default user profile")
+        
+        # Return default user profile for safety
+        return self.user_mapping_manager.get_default_user()
+    
+    def get_input_validator_for_client(self, websocket: WebSocketServerProtocol) -> InputValidator:
+        """
+        Get or create an InputValidator for a specific client.
+        
+        Args:
+            websocket: The client websocket connection
+            
+        Returns:
+            InputValidator instance for the client
+        """
+        if websocket not in self.input_validators:
+            user_profile = self.get_user_profile_for_client(websocket)
+            if user_profile:
+                self.input_validators[websocket] = InputValidator(user_profile)
+                logger.info(f"🛡️  Created InputValidator for user: {user_profile.child_names[0]}")
+            else:
+                # Fallback to default user
+                default_user = self.user_mapping_manager.get_default_user()
+                self.input_validators[websocket] = InputValidator(default_user)
+                logger.warning("🛡️  Created InputValidator with default user profile")
+        
+        return self.input_validators[websocket]
     
     async def process_audio_and_respond(self, websocket: WebSocketServerProtocol, item_id: str):
         """
@@ -109,12 +167,13 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
             
             # Step 5: Process with LLM
             logger.info("🧠 Starting LLM processing...")
-            response_text = await self.process_with_llm(transcribed_text)
+            client_prefs = self.get_client_preferences(websocket)
+            response_text = await self.process_with_llm(transcribed_text, client_preferences=client_prefs, websocket=websocket)
             logger.info(f"✅ LLM response: '{response_text}'")
             
             # Step 6: Generate audio response with TTS
             logger.info("🔊 Starting TTS processing...")
-            response_audio_bytes = await self.process_with_tts(response_text)
+            response_audio_bytes = await self.process_with_tts(response_text, client_preferences=client_prefs)
             
             # Step 7: Send the complete response
             await self.send_complete_response(
@@ -144,7 +203,7 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
         client_preferences = client_preferences or {}
         logger.info(f"🎤 Processing {len(audio_bytes)} bytes with ASR")
         
-        # Option 1: OpenAI Whisper (local)
+        # Option 1: OpenAI Whisper (openai api)
         return await self.whisper_transcribe(audio_bytes, client_preferences)
         
         # Option 2: Azure Speech Services
@@ -171,31 +230,18 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
         logger.debug(f"ASR preferences - Model: {model_name}, Format: {input_format}, Language: {language}")
         
         try:
-            # Save audio to temporary WAV file
-            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as temp_file:
-                wav_data = pcm_to_wav_bytes(audio_bytes, sample_rate=24000)
-                temp_file.write(wav_data)
-                temp_file.flush()
-                temp_filename = temp_file.name
-        
-
-            # Move the temp file to the desired directory for saving audio
-            audio_save_dir = os.path.join(os.path.dirname(__file__), "audio_files")
-            os.makedirs(audio_save_dir, exist_ok=True)
-            saved_audio_path = os.path.join(audio_save_dir, f"whisper_input_{os.path.basename(temp_filename)}")
-            shutil.copy(temp_filename, saved_audio_path)
-            logger.info(f"Audio saved for Whisper transcription: {temp_filename}")
+            # Convert PCM to WAV for Whisper
+            wav_bytes = pcm_to_wav_bytes(audio_bytes, sample_rate=24000)
             
-            logging.info("Starting the transcription with OpenAI Whisper API")
+            # Create temporary file for Whisper
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as temp_file:
+                temp_filename = temp_file.name
+                temp_file.write(wav_bytes)
+            
+            # Call Whisper
+            transcription = call_whisper_client(temp_filename)
 
-            # Call OpenAI Whisper API (requires openai>=1.0.0 and API key set in env OPENAI_API_KEY)
-            # response = "testing  - not using OpenAI API for now"
-            response = await call_whisper_client(
-                # model_name="whisper-1",
-                model_name=model_name,
-                audio_file=temp_file,
-                language=language)
-            transcription = response
+            # TODO use transcription for detecting if it matches a pattern such as turn on music
             
             # Clean up temp file
             os.unlink(temp_filename)
@@ -206,14 +252,28 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
             logger.error(f"Whisper transcription error: {e}")
             return "Transcription failed"
     
-    async def process_with_llm(self, text: str, client_preferences: Dict[str, Any] = None) -> str:
-        # TODO take the prompt input as well
+    async def process_with_llm(self, text: str, client_preferences: Dict[str, Any] = None, websocket: WebSocketServerProtocol = None) -> str:
         """
         Process transcribed text with LLM.
-        Replace this with your actual LLM implementation.
+        Now includes input validation based on user profile.
         """
         client_preferences = client_preferences or {}
         logger.info(f"🧠 Processing with LLM: '{text}'")
+
+        # Step 1: Input Validation
+        if websocket:
+            try:
+                input_validator = self.get_input_validator_for_client(websocket)
+                is_valid = input_validator.validate_user_text(text)
+                
+                if not is_valid:
+                    logger.warning(f"🛡️  Input validation failed for: '{text}'")
+                    return "I'm sorry, but I can't help with that request. Let's talk about something fun and safe instead!"
+                else:
+                    logger.info(f"🛡️  Input validation passed for: '{text}'")
+            except Exception as e:
+                logger.error(f"🛡️  Input validation error: {e}")
+                # Continue with processing if validation fails to avoid breaking the system
         
         # Use client preferences for LLM processing
         model = client_preferences.get('model', 'gpt-4o-realtime-preview')
@@ -223,6 +283,8 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
         
         logger.debug(f"LLM preferences - Model: {model}, Temperature: {temperature}, Max tokens: {max_tokens}")
         logger.debug(f"Instructions: {instructions}")
+
+        # TODO: Replace with actual LLM implementation
         
         # Option 1: OpenAI GPT
         # return await self.openai_chat_completion(text, model=model, temperature=temperature, instructions=instructions)

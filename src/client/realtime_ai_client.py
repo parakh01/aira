@@ -7,25 +7,29 @@ try:
     from src.options.audio_stream_options import AudioStreamOptions
     from src.client.realtime_ai_service_manager import RealtimeAIServiceManager
     from src.client.audio_stream_manager import AudioStreamManager
-    from src.client.realtime_ai_event_handler import RealtimeAIEventHandler
     from src.common.realtime_ai_events import EventBase
+    from src.common.colored_logging import get_colored_logger
 except ImportError:
     # Fallback for relative imports when run as script
     from ..options.realtime_ai_options import RealtimeAIOptions
     from ..options.audio_stream_options import AudioStreamOptions
-    from .realtime_ai_service_manager import RealtimeAIServiceManager # Need to write this TODO
+    from .realtime_ai_service_manager import RealtimeAIServiceManager
     from .audio_stream_manager import AudioStreamManager
-    from .realtime_ai_event_handler import RealtimeAIEventHandler
     from ..common.realtime_ai_events import EventBase
+    try:
+        from ..common.colored_logging import get_colored_logger
+    except ImportError:
+        def get_colored_logger(name, level=None):
+            return logging.getLogger(name)
 
-logger = logging.getLogger(__name__)
+logger = get_colored_logger(__name__)
 
 
 class RealtimeAIClient:
     """
     Manages overall interaction with OpenAI's Realtime API.
     """
-    def __init__(self, options: RealtimeAIOptions, stream_options: AudioStreamOptions, event_handler: RealtimeAIEventHandler):
+    def __init__(self, options: RealtimeAIOptions, stream_options: AudioStreamOptions, event_handler):
         self._options = options
         self._service_manager = RealtimeAIServiceManager(options)
         self._audio_stream_manager = AudioStreamManager(stream_options, self._service_manager)

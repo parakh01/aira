@@ -7,7 +7,7 @@ from typing import Optional, Type
 
 try:
     from src.options.realtime_ai_options import RealtimeAIOptions
-    from src.server.web_socket_manager import WebSocketManager
+    from src.client.web_socket_manager import WebSocketManager
     from src.common.realtime_ai_events import (
         EventBase,
         ErrorEvent,
@@ -36,10 +36,11 @@ try:
         InputAudioBufferCleared,
         ReconnectedEvent
     )
+    from src.common.colored_logging import get_colored_logger
 except ImportError:
     # Fallback for relative imports when run as script
     from ..options.realtime_ai_options import RealtimeAIOptions
-    from ..server.web_socket_manager import WebSocketManager
+    from .web_socket_manager import WebSocketManager
     from ..common.realtime_ai_events import (
         EventBase,
         ErrorEvent,
@@ -68,8 +69,14 @@ except ImportError:
         InputAudioBufferCleared,
         ReconnectedEvent
     )
+    try:
+        from ..common.colored_logging import get_colored_logger
+    except ImportError:
+        import logging
+        def get_colored_logger(name, level=None):
+            return logging.getLogger(name)
 
-logger = logging.getLogger(__name__)
+logger = get_colored_logger(__name__)
 
 
 class RealtimeAIServiceManager:
@@ -232,7 +239,21 @@ class RealtimeAIServiceManager:
                 "tools": options.tools,
                 "tool_choice": options.tool_choice,
                 "temperature": options.temperature,
-                "max_response_output_tokens": options.max_output_tokens
+                "max_response_output_tokens": options.max_output_tokens,
+
+                "language": options.language,
+                "asr_model": options.asr_model,
+                "speed": options.speed,
+                
+                # CLIENT IDENTITY FIELDS
+                "client_id": options.client_id,
+                "device_name": options.device_name,
+                "user_id": options.user_id,
+                "device_type": options.device_type,
+                "client_version": options.client_version,
+                "location": options.location,
+                "timezone": options.timezone,
+                "device_capabilities": options.device_capabilities
             }
         }
         self.send_event(event)

@@ -5,12 +5,18 @@ import queue
 try:
     from src.options.audio_stream_options import AudioStreamOptions
     from src.client.realtime_ai_service_manager import RealtimeAIServiceManager
+    from src.common.colored_logging import get_colored_logger
 except ImportError:
     # Fallback for relative imports when run as script
     from ..options.audio_stream_options import AudioStreamOptions
     from .realtime_ai_service_manager import RealtimeAIServiceManager # Need to write this TODO
+    try:
+        from ..common.colored_logging import get_colored_logger
+    except ImportError:
+        def get_colored_logger(name, level=None):
+            return logging.getLogger(name)
 
-logger = logging.getLogger(__name__)
+logger = get_colored_logger(__name__)
 
 
 class AudioStreamManager:

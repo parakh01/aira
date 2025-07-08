@@ -1,5 +1,5 @@
 from validate_prompt import InputValidator
-from user_profile import UserProfile
+from src.server.user_profile import UserProfile
 from src.tts.speak_out import SpeakOut
 from src.stt_tries.listener import Listen
 from src.server_calls import LLMCall

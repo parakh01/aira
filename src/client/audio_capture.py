@@ -10,11 +10,17 @@ try:
     from src.client.azure_keyword_recognizer import AzureKeywordRecognizer
     from src.client.vad import VoiceActivityDetector, SileroVoiceActivityDetector
     from src.options.streaming_config import streaming_config, StreamingConfig
+    from src.common.colored_logging import get_colored_logger
 except ImportError:
     # Fallback for relative imports when run as script
     from .azure_keyword_recognizer import AzureKeywordRecognizer
     from .vad import VoiceActivityDetector, SileroVoiceActivityDetector
     from ..options.streaming_config import streaming_config, StreamingConfig
+    try:
+        from ..common.colored_logging import get_colored_logger
+    except ImportError:
+        def get_colored_logger(name, level=None):
+            return logging.getLogger(name)
 
 # Constants for PyAudio Configuration
 FORMAT = pyaudio.paInt16
@@ -22,7 +28,7 @@ CHANNELS = 1
 RATE = 24000  # Default sample rate
 FRAMES_PER_BUFFER = 1024
 
-logger = logging.getLogger(__name__)
+logger = get_colored_logger(__name__)
 
 
 class AudioCaptureEventHandler(ABC):
@@ -567,4 +573,6 @@ class AudioCapture:
 
     def __del__(self):
         self.close()
+
+
 

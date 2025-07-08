@@ -12,7 +12,17 @@ from .audio_capture import AudioCapture, AudioCaptureEventHandler
 from .audio_playback import AudioPlayer
 from .raspberry_pi_config import get_raspberry_pi_audio_config
 
-logger = logging.getLogger(__name__)
+# Import colored logging
+try:
+    from ..common.colored_logging import get_colored_logger
+except ImportError:
+    try:
+        from src.common.colored_logging import get_colored_logger
+    except ImportError:
+        def get_colored_logger(name, level=None):
+            return logging.getLogger(name)
+
+logger = get_colored_logger(__name__)
 
 def create_raspberry_pi_audio_capture(
     event_handler: AudioCaptureEventHandler,

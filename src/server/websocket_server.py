@@ -9,7 +9,13 @@ from websockets.server import WebSocketServerProtocol
 import threading
 from datetime import datetime
 
-logger = logging.getLogger(__name__)
+# Setup colored logging
+try:
+    from ..common.colored_logging import get_colored_logger
+except ImportError:
+    from src.common.colored_logging import get_colored_logger
+
+logger = get_colored_logger(__name__)
 
 
 class RealtimeWebSocketServer:
@@ -232,6 +238,9 @@ class RealtimeWebSocketServer:
         logger.info(f"  - Voice: {session_data.get('voice', 'default')}")
         logger.info(f"  - Instructions: {session_data.get('instructions', 'default')}")
         logger.info(f"  - Temperature: {session_data.get('temperature', 0.8)}")
+
+        # Log all client preferences for debugging
+        logger.info(f"Client preferences: {json.dumps(self.client_preferences[websocket], indent=2)}")
         
         # Echo back the session configuration
         response = {
@@ -578,7 +587,7 @@ class RealtimeWebSocketServer:
                 "voice": "alloy",
                 "input_audio_format": "pcm16",
                 "output_audio_format": "pcm16",
-                "input_audio_transcription": {"model": "whisper-1"},
+                "input_audio_transcription": {"model": "gpt-4o-mini-transcribe"},
                 "turn_detection": {
                     "type": "server_vad",
                     "threshold": 0.5,
@@ -690,10 +699,10 @@ class RealtimeWebSocketServer:
         """Parse and store client-specific preferences from session data."""
         if websocket not in self.client_preferences:
             self.client_preferences[websocket] = {}
-            
+        
         preferences = self.client_preferences[websocket]
         
-        # Extract and store various client preferences
+        # Extract and store various client preferences (including new identity fields)
         preferences.update({
             "model": session_data.get("model", "gpt-4o-realtime-preview"),
             "voice": session_data.get("voice", "alloy"),
@@ -707,17 +716,37 @@ class RealtimeWebSocketServer:
             "turn_detection": session_data.get("turn_detection", {}),
             "tools": session_data.get("tools", []),
             "tool_choice": session_data.get("tool_choice", "auto"),
-            # Additional client-specific fields for ASR/LLM/TTS customization
-            "language": session_data.get("language"),
-            "asr_model": session_data.get("asr_model"),
-            "speed": session_data.get("speed", 1.0)
+            "language": session_data.get("language", "en"),
+            "asr_model": session_data.get("asr_model", "gpt-4o-mini-transcribe"),
+            "speed": session_data.get("speed", 1.0),
+            
+            # CLIENT IDENTITY FIELDS
+            "client_id": session_data.get("client_id"),
+            "device_name": session_data.get("device_name"),
+            "user_id": session_data.get("user_id"),
+            "device_type": session_data.get("device_type"),
+            "client_version": session_data.get("client_version"),
+            "location": session_data.get("location"),
+            "timezone": session_data.get("timezone"),
+            "device_capabilities": session_data.get("device_capabilities", {})
         })
         
-        # Parse custom client-specific fields (if any)
-        custom_fields = session_data.get("custom", {})
-        if custom_fields:
-            preferences["custom"] = custom_fields
-            logger.info(f"Client {websocket.remote_address} custom preferences: {custom_fields}")
+        # Log client identity if provided
+        client_id = preferences.get("client_id")
+        device_name = preferences.get("device_name")
+        user_id = preferences.get("user_id")
+        device_type = preferences.get("device_type")
+        
+        if any([client_id, device_name, user_id]):
+            logger.info(f"🔍 Client Identity Registered:")
+            logger.info(f"  📱 Client ID: {client_id}")
+            logger.info(f"  🏠 Device Name: {device_name}")
+            logger.info(f"  👤 User ID: {user_id}")
+            logger.info(f"  🖥️  Device Type: {device_type}")
+            logger.info(f"  📍 Location: {preferences.get('location')}")
+            logger.info(f"  🌐 Remote Address: {websocket.remote_address}")
+        else:
+            logger.info(f"⚠️  Anonymous client connected: {websocket.remote_address}")
     
     def get_client_preferences(self, websocket: WebSocketServerProtocol) -> Dict[str, Any]:
         """Get stored preferences for a specific client."""
@@ -734,7 +763,13 @@ class RealtimeWebSocketServer:
 
 # Example usage
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
+    # Setup colored logging
+    try:
+        from ..common.colored_logging import setup_colored_logging
+    except ImportError:
+        from src.common.colored_logging import setup_colored_logging
+    
+    setup_colored_logging(level=logging.INFO)
     
     server = RealtimeWebSocketServer(host="localhost", port=8765)
     
