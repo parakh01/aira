@@ -266,10 +266,22 @@ class AudioPlayer:
             samples = np.frombuffer(audio_data, dtype=np.int16)
             max_amplitude = np.max(np.abs(samples))
             
-            # Check for clipping or very low levels
-            if max_amplitude == 32767:
-                logger.warning("Audio appears to be clipped (digital distortion)")
-            elif max_amplitude < 100:
+            # More accurate clipping detection
+            # Count how many samples are at maximum value
+            max_value_count = np.sum(np.abs(samples) >= 32767)
+            total_samples = len(samples)
+            
+            # Only flag as clipped if many consecutive samples are at max value
+            # This indicates true digital clipping, not just loud audio
+            if max_value_count > 0:
+                clipping_percentage = (max_value_count / total_samples) * 100
+                if clipping_percentage > 5:  # More than 5% of samples at max value
+                    logger.warning(f"Audio may be clipped - {clipping_percentage:.1f}% of samples at maximum value")
+                elif clipping_percentage > 1:
+                    logger.debug(f"Audio at high level - {clipping_percentage:.1f}% of samples at maximum value")
+            
+            # Check for very low levels
+            if max_amplitude < 100:
                 logger.warning("Audio level very low (possible format issue)")
             
             return True
