@@ -26,7 +26,7 @@ from src.server.audio_utils import (
     validate_pcm_audio,
     split_audio_chunks
 )
-from src.server_calls import call_whisper_client
+from src.server.server_calls import call_whisper_client
 from websockets.server import WebSocketServerProtocol
 from typing import Dict, Any, Optional
 from src.options.streaming_config import streaming_config
@@ -356,7 +356,7 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
             
             # Create new LLM instance if it doesn't exist or if memory is disabled
             if llm_key not in self.llm_instances or not memory_enabled:
-                from src.server_calls import LLMCall
+                from src.server.server_calls import LLMCall
                 
                 self.llm_instances[llm_key] = LLMCall(
                     model_name=model,

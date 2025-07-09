@@ -1,4 +1,3 @@
-
 import logging
 from .realtime_ai_client import RealtimeAIClient
 from .audio_capture import AudioCaptureEventHandler
@@ -17,7 +16,7 @@ logger = get_colored_logger(__name__)
 
 
 class MyAudioCaptureEventHandler(AudioCaptureEventHandler):
-    def __init__(self, client: RealtimeAIClient, event_handler: "MyRealtimeEventHandler"):
+    def __init__(self, client: RealtimeAIClient, event_handler):
         """
         Initializes the event handler.
         
@@ -27,10 +26,23 @@ class MyAudioCaptureEventHandler(AudioCaptureEventHandler):
         self._client = client
         self._event_handler = event_handler
         
+        # Store reference to audio capture for echo cancellation
+        self._audio_capture = None
+        
         # DEBUG: Add initialization logging
         # logger.debug(f"MyAudioCaptureEventHandler initialized with state: {self._state}")
         logger.debug(f"Client type: {type(client)}")
         logger.debug(f"Event handler type: {type(event_handler)}")
+
+    def set_audio_capture(self, audio_capture):
+        """Set reference to audio capture for echo cancellation notifications."""
+        self._audio_capture = audio_capture
+        
+    def notify_output_playing(self, is_playing: bool):
+        """Notify audio capture about output playback state for echo cancellation."""
+        if self._audio_capture and hasattr(self._audio_capture, 'echo_canceller') and self._audio_capture.echo_canceller:
+            self._audio_capture.echo_canceller.set_output_playing(is_playing)
+            logger.debug(f"Notified echo canceller: output playing = {is_playing}")
 
     def send_audio_data(self, audio_data: bytes):
         """

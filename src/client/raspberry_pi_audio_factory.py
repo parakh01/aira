@@ -30,6 +30,8 @@ def create_raspberry_pi_audio_capture(
     enable_wave_capture: bool = False,
     keyword_model_file: Optional[str] = None,
     streaming_mode: bool = False,
+    enable_echo_cancellation: bool = True,
+    echo_cancellation_type: str = "simple",
     **kwargs
 ) -> AudioCapture:
     """
@@ -58,6 +60,8 @@ def create_raspberry_pi_audio_capture(
         "enable_wave_capture": enable_wave_capture,
         "keyword_model_file": keyword_model_file,
         "streaming_mode": streaming_mode,
+        "enable_echo_cancellation": enable_echo_cancellation,
+        "echo_cancellation_type": echo_cancellation_type,
         **kwargs  # User overrides
     }
     

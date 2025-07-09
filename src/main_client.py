@@ -214,8 +214,20 @@ def main():
             buffer_duration_sec=low_latency_config.buffer_duration_sec,
             cross_fade_duration_ms=20,
             config=low_latency_config,
+            enable_echo_cancellation=True,  # Enable echo cancellation
+            echo_cancellation_type="simple"  # Use simple echo cancellation
         )
         logger.debug("AudioCapture initialized")
+
+        # Connect audio capture and event handler for echo cancellation
+        audio_capture_event_handler.set_audio_capture(audio_capture)
+        
+        # Set up echo cancellation callback from audio player
+        def on_playback_state_change(is_playing: bool):
+            audio_capture_event_handler.notify_output_playing(is_playing)
+        
+        audio_player.set_echo_cancellation_callback(on_playback_state_change)
+        logger.debug("Echo cancellation pipeline connected")
 
         logger.info("Recording... Press Ctrl+C to stop.")
         logger.debug("Starting audio player")

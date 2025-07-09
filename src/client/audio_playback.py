@@ -68,9 +68,25 @@ class AudioPlayer:
         # Lock for thread-safe operations
         self.lock = threading.RLock()
 
+        # Echo cancellation callback
+        self.echo_cancellation_callback = None
+
         # Initialize wave file if capture is enabled
         if self.enable_wave_capture:
             self._initialize_wave_file()
+
+    def set_echo_cancellation_callback(self, callback):
+        """Set callback to notify about playback state for echo cancellation."""
+        self.echo_cancellation_callback = callback
+        logger.debug("Echo cancellation callback set")
+
+    def _notify_playback_state(self, is_playing: bool):
+        """Notify echo cancellation about playback state."""
+        if self.echo_cancellation_callback:
+            try:
+                self.echo_cancellation_callback(is_playing)
+            except Exception as e:
+                logger.error(f"Error in echo cancellation callback: {e}")
 
     def _initialize_wave_file(self):
         """Sets up the wave file for capturing playback if enabled."""
@@ -177,6 +193,9 @@ class AudioPlayer:
         self.playback_complete_event.clear()
         self.initial_buffer_fill()
 
+        # Track playback state more accurately
+        currently_playing = False
+
         while not self.stop_event.is_set():
             try:
                 data = self.buffer.get(timeout=0.1)
@@ -186,6 +205,11 @@ class AudioPlayer:
 
                 # Write data to stream - but check if we're still supposed to be running
                 if not self.stop_event.is_set():
+                    # Notify that playback is starting if not already playing
+                    if not currently_playing:
+                        self._notify_playback_state(True)
+                        currently_playing = True
+                    
                     self._write_data_to_stream(data)
 
                     with self.buffer_lock:
@@ -194,11 +218,18 @@ class AudioPlayer:
 
             except queue.Empty:
                 logger.debug("Playback queue empty; waiting for data.")
+                # Notify that playback has stopped during empty queue
+                if currently_playing:
+                    self._notify_playback_state(False)
+                    currently_playing = False
                 continue
             except Exception as e:
                 logger.error(f"Unexpected error in playback loop: {e}")
                 break  # Exit loop on unexpected errors
 
+        # Notify that playback has stopped
+        if currently_playing:
+            self._notify_playback_state(False)
         logger.info("Playback loop exiting.")
         self.playback_complete_event.set()
 

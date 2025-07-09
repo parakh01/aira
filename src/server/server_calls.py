@@ -4,7 +4,7 @@ import io  # Add this import for BytesIO
 import tempfile  # Add this import for temporary files
 from collections import deque
 import json
-from src.utils import dict_list_to_space_separated_str, convert_json_to_dict
+from src.common.utils import dict_list_to_space_separated_str, convert_json_to_dict
 from src.server.audio_utils import pcm_to_wav_bytes
 
 # Setup colored logging

@@ -11,11 +11,13 @@ try:
     from src.client.vad import VoiceActivityDetector, SileroVoiceActivityDetector
     from src.options.streaming_config import streaming_config, StreamingConfig
     from src.common.colored_logging import get_colored_logger
+    from src.client.echo_cancellation import create_echo_canceller
 except ImportError:
     # Fallback for relative imports when run as script
     from .azure_keyword_recognizer import AzureKeywordRecognizer
     from .vad import VoiceActivityDetector, SileroVoiceActivityDetector
     from ..options.streaming_config import streaming_config, StreamingConfig
+    from .echo_cancellation import create_echo_canceller
     try:
         from ..common.colored_logging import get_colored_logger
     except ImportError:
@@ -90,7 +92,9 @@ class AudioCapture:
         keyword_model_file: Optional[str] = None,
         streaming_mode: bool = False,  # Enable streaming mode
         config: Optional[StreamingConfig] = None,  # Optional config override
-        input_device_index: Optional[int] = None  # Specify input device index
+        input_device_index: Optional[int] = None,  # Specify input device index
+        enable_echo_cancellation: bool = True,  # Enable echo cancellation by default
+        echo_cancellation_type: str = "simple"  # Type of echo cancellation
     ):
         """
         Initializes the AudioCapture instance.
@@ -107,6 +111,8 @@ class AudioCapture:
         :param streaming_mode: If True, streams audio continuously instead of buffering
         :param config: Optional config override
         :param input_device_index: Specific input device index to use. None for default.
+        :param enable_echo_cancellation: Enable echo cancellation to prevent feedback
+        :param echo_cancellation_type: Type of echo cancellation ("simple" or "adaptive")
         """
         self.event_handler = event_handler
         self.sample_rate = sample_rate
@@ -115,6 +121,18 @@ class AudioCapture:
         self.cross_fade_duration_ms = cross_fade_duration_ms
         self.enable_wave_capture = enable_wave_capture
         self.input_device_index = input_device_index
+        
+        # Initialize echo cancellation
+        self.enable_echo_cancellation = enable_echo_cancellation
+        if self.enable_echo_cancellation:
+            self.echo_canceller = create_echo_canceller(
+                cancellation_type=echo_cancellation_type,
+                sample_rate=sample_rate
+            )
+            logger.info(f"Echo cancellation enabled: {echo_cancellation_type}")
+        else:
+            self.echo_canceller = None
+            logger.info("Echo cancellation disabled")
         
         # Use provided config or default
         self.config = config or streaming_config
@@ -338,6 +356,11 @@ class AudioCapture:
         try:
             audio_data = np.frombuffer(indata, dtype=np.int16).copy()
             # logger.debug(f"Received audio chunk: {len(audio_data)} samples ({len(audio_data)/self.sample_rate*1000:.1f}ms)")
+            
+            # Apply echo cancellation if enabled
+            if self.enable_echo_cancellation and self.echo_canceller:
+                audio_data = self.echo_canceller.process_input_audio(audio_data)
+                
         except ValueError as e:
             logger.error(f"Error converting audio data: {e}")
             return (None, pyaudio.paContinue)
