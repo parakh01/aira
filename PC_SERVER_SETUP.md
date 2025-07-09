@@ -113,9 +113,11 @@ telnet 192.168.1.2 8765
 
 ### Audio Issues on Raspberry Pi
 ```bash
-# List audio devices
-aplay -l
-arecord -l
+# Quick fix for distorted/random audio
+python quick_audio_fix.py
+
+# Comprehensive audio diagnostics
+python fix_pi_audio.py
 
 # Test microphone
 arecord -d 5 test.wav
@@ -123,6 +125,14 @@ aplay test.wav
 
 # If no USB audio, check connections and drivers
 ```
+
+**Common Audio Problems**:
+- **Random/distorted sounds**: Sample rate mismatch (24kHz vs 16kHz)
+- **Fast/slow playback**: Wrong sample rate detected
+- **Very quiet audio**: Audio format issues
+- **Choppy audio**: Buffer underruns or network issues
+
+**Quick Solution**: Most audio issues are fixed by changing the sample rate to 16kHz in `src/client/raspberry_pi_config.py`
 
 ### Network Issues
 - Ensure both devices are on the same WiFi network

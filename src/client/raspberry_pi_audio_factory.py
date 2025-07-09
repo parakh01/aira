@@ -105,7 +105,13 @@ def create_raspberry_pi_audio_player(
     
     logger.info(f"Creating Raspberry Pi AudioPlayer with config: {config}")
     
-    return AudioPlayer(**config)
+    player = AudioPlayer(**config)
+    
+    # Enable automatic sample rate detection for better compatibility
+    player.enable_auto_sample_rate_detection()
+    logger.info("🔄 Auto sample rate detection enabled for Raspberry Pi")
+    
+    return player
 
 def setup_raspberry_pi_audio():
     """

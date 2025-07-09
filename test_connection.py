@@ -74,7 +74,7 @@ def test_websocket_connection(host, port):
         )
         
         # Run for 10 seconds
-        ws.run_forever(timeout=10)
+        ws.run_forever()
         return True
         
     except ImportError:

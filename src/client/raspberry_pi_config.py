@@ -23,17 +23,20 @@ PREFERRED_OUTPUT_DEVICE = "USB"  # "USB" or "HDMI"
 
 def get_raspberry_pi_audio_config():
     """
-    Returns audio configuration for Raspberry Pi.
+    Returns audio configuration for Raspberry Pi with fallback options.
     
     Returns:
-        dict: Configuration with input and output device indices
+        dict: Configuration with input and output device indices and fallback settings
     """
     config = {
         "input_device_index": RASPBERRY_PI_INPUT_DEVICE_INDEX,
         "output_device_index": None,
-        "sample_rate": 24000,  # Try 24kHz first, fallback to 16kHz if needed
+        "sample_rate": 24000,  # Primary: 24kHz (server default)
+        "fallback_sample_rates": [16000, 22050, 44100, 48000],  # Fallback options
         "channels": 1,
-        "format": "paInt16"
+        "format": "paInt16",
+        "auto_detect_rate": True,  # Enable automatic sample rate detection
+        "validate_format": True   # Enable audio format validation
     }
     
     # Select output device based on preference
@@ -42,6 +45,19 @@ def get_raspberry_pi_audio_config():
     elif PREFERRED_OUTPUT_DEVICE == "HDMI":
         config["output_device_index"] = RASPBERRY_PI_HDMI_OUTPUT_DEVICE_INDEX
     
+    return config
+
+def get_safe_audio_config():
+    """
+    Returns a conservative audio configuration that should work on most Raspberry Pi setups.
+    Use this if you're having audio issues with the default config.
+    """
+    config = get_raspberry_pi_audio_config()
+    config.update({
+        "sample_rate": 16000,  # More conservative 16kHz
+        "auto_detect_rate": False,  # Disable auto-detection
+        "validate_format": False   # Disable validation for stability
+    })
     return config
 
 def update_device_indices(input_idx, usb_output_idx, hdmi_output_idx):

@@ -233,8 +233,56 @@ class AudioPlayer:
         logger.info("Playback loop exiting.")
         self.playback_complete_event.set()
 
+    def enqueue_audio_data(self, audio_data: bytes):
+        """Queues data for playback with automatic sample rate detection."""
+        # Auto-detect sample rate from first chunk if enabled
+        if hasattr(self, '_auto_detect_enabled') and self._auto_detect_enabled and len(audio_data) > 200:
+            detected_rate = self.auto_detect_sample_rate(audio_data)
+            if detected_rate != self.sample_rate:
+                logger.info(f"🔄 Auto-detected different sample rate: {detected_rate}Hz")
+                self.update_sample_rate(detected_rate)
+                self._auto_detect_enabled = False  # Only detect once
+        
+        try:
+            self.buffer.put_nowait(audio_data)
+            logger.debug(f"Enqueued audio data. Queue size: {self.buffer.qsize()}")
+        except queue.Full:
+            logger.warning("Queue is full; dropping audio data.")
+
+    def enable_auto_sample_rate_detection(self):
+        """Enable automatic sample rate detection from incoming audio."""
+        self._auto_detect_enabled = True
+        logger.info("Auto sample rate detection enabled")
+
+    def validate_audio_format(self, audio_data: bytes) -> bool:
+        """Validate that audio data format matches expected format."""
+        # Check if data length is reasonable for 16-bit PCM
+        if len(audio_data) % 2 != 0:
+            logger.warning("Audio data length is odd (not 16-bit aligned)")
+            return False
+        
+        # Check for reasonable amplitude range
+        try:
+            samples = np.frombuffer(audio_data, dtype=np.int16)
+            max_amplitude = np.max(np.abs(samples))
+            
+            # Check for clipping or very low levels
+            if max_amplitude == 32767:
+                logger.warning("Audio appears to be clipped (digital distortion)")
+            elif max_amplitude < 100:
+                logger.warning("Audio level very low (possible format issue)")
+            
+            return True
+        except Exception as e:
+            logger.error(f"Error validating audio format: {e}")
+            return False
+
     def _write_data_to_stream(self, data: bytes):
-        """Writes audio data to the PyAudio stream and handles wave file capture if enabled."""
+        """Writes audio data to the PyAudio stream with format validation."""
+        # Validate format before playback
+        if not self.validate_audio_format(data):
+            logger.warning("Audio format validation failed, playing anyway")
+        
         try:
             if self.stream:
                 self.stream.write(data, exception_on_underflow=False)
@@ -266,14 +314,6 @@ class AudioPlayer:
                 logger.debug("Initial buffer fill complete.")
                 break
             time.sleep(0.01)  # Sleep briefly to yield control
-
-    def enqueue_audio_data(self, audio_data: bytes):
-        """Queues data for playback."""
-        try:
-            self.buffer.put_nowait(audio_data)
-            logger.debug(f"Enqueued audio data. Queue size: {self.buffer.qsize()}")
-        except queue.Full:
-            logger.warning("Queue is full; dropping audio data.")
 
     def auto_detect_sample_rate(self, audio_data: bytes) -> int:
         """Auto-detect sample rate from audio data length and duration patterns."""
@@ -410,3 +450,31 @@ class AudioPlayer:
     def __del__(self):
         """Ensures that resources are released upon deletion."""
         self.close()
+
+    def test_audio_device(self) -> bool:
+        """Test if the audio device is working properly."""
+        try:
+            # Generate a test tone
+            duration = 0.5  # seconds
+            samples = int(self.sample_rate * duration)
+            frequency = 440  # Hz (A4 note)
+            
+            # Generate sine wave
+            t = np.linspace(0, duration, samples, False)
+            tone = np.sin(2 * np.pi * frequency * t) * 0.3  # 30% volume
+            
+            # Convert to int16
+            audio_data = (tone * 32767).astype(np.int16).tobytes()
+            
+            # Try to play the test tone
+            if self.stream:
+                self.stream.write(audio_data)
+                logger.info(f"✅ Audio device test successful at {self.sample_rate}Hz")
+                return True
+            else:
+                logger.error("❌ No audio stream available for testing")
+                return False
+                
+        except Exception as e:
+            logger.error(f"❌ Audio device test failed: {e}")
+            return False
