@@ -128,7 +128,7 @@ def main():
             tools=None,
             tool_choice="auto",
             temperature=0.8,
-            voice="ballad",
+            voice="nova",  # Fixed: Changed from "ballad" to valid OpenAI voice
             use_local_server=True,           # CONNECT TO LOCAL SERVER
             local_server_host="localhost",   # Your main_server.py
             local_server_port=8765           # Default port

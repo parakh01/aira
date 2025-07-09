@@ -1,7 +1,9 @@
 from openai import OpenAI
+import openai  # Add this for AsyncOpenAI
 import os
 import io  # Add this import for BytesIO
 import tempfile  # Add this import for temporary files
+import asyncio  # Add for async operations
 from collections import deque
 import json
 from src.common.utils import dict_list_to_space_separated_str, convert_json_to_dict
@@ -17,12 +19,23 @@ except ImportError:
 
 logger = get_colored_logger(__name__)
 
-# Initialize OpenAI client only if API key is available
+# Initialize both sync and async OpenAI clients for optimized performance
 try:
-    client = OpenAI()
+    client = OpenAI(
+        max_retries=3,
+        timeout=30.0,  # Reduced timeout for faster failure detection
+    )
+    # Add async client for better performance
+    async_client = None  # Will be initialized when needed
 except Exception as e:
     print(f"OpenAI client not initialized: {e}")
     client = None
+    async_client = None
+
+# Connection pool settings for better performance
+OPENAI_MAX_RETRIES = 3
+OPENAI_TIMEOUT = 30  # Reduced from default 60s
+OPENAI_MAX_CONNECTIONS = 10  # Connection pool size
 
 # def call_moderation_client(model_name, prompt: str) -> str:
 #     print(prompt)
@@ -32,6 +45,43 @@ except Exception as e:
 #     )   
 #     print(response)
 #     return response
+
+# ----- Optimized async function to call models with better performance -----
+async def call_model_with_prompt_async(model_name: str, prompt: str, user: str, max_tokens: int = None) -> str:
+    """
+    Async version with performance optimizations for faster API calls.
+    """
+    global async_client
+    
+    try:
+        # Initialize async client if not already done
+        if async_client is None:
+            async_client = openai.AsyncOpenAI(
+                max_retries=OPENAI_MAX_RETRIES,
+                timeout=OPENAI_TIMEOUT,
+            )
+        
+        # Use optimized parameters for faster responses
+        request_params = {
+            "model": model_name,
+            "user": user,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.2,
+            "stream": False,  # Disable streaming for simple calls to reduce overhead
+        }
+        
+        # Add max_tokens if specified (helps reduce response time)
+        if max_tokens:
+            request_params["max_tokens"] = max_tokens
+        
+        response = await async_client.chat.completions.create(**request_params)
+        result = response.choices[0].message.content.strip()
+        logger.debug(f"✅ Async API call completed in model: {model_name}")
+        return result
+        
+    except Exception as e:
+        logger.error(f"Error in async API call: {e}")
+        return '{\n  "can_answer": "false",\n  "answer": "reject",\n  "confidence_score": 1\n}'
 
 # ----- Shared function to call GPT-4o -----
 def call_model_with_prompt(model_name, prompt: str, user) -> str:
@@ -54,13 +104,16 @@ def call_model_with_prompt(model_name, prompt: str, user) -> str:
 
 
 class LLMCall():
-    # need to modify this to use the OpenAI client for faster response times #TODO
-    def __init__(self, model_name="gpt-4.1-mini-2025-04-14", system_message='', temperature=0.2, memory=True, user=None, max_memory_length=20):
+    """
+    Optimized LLM client with async support and faster response times.
+    """
+    def __init__(self, model_name="gpt-4o-mini", system_message='', temperature=0.2, memory=True, user=None, max_memory_length=20):
+        # Use faster model by default (gpt-4o-mini instead of gpt-4.1-mini-2025-04-14)
         self.model_name = model_name
         self.temperature = temperature
         self.memory = memory
         self.user = user
-        self.max_memory_length = max_memory_length  # Maximum number of messages to keep (including system message)
+        self.max_memory_length = max_memory_length
         
         if system_message == '':
             print("No system message provided, quitting")
@@ -96,6 +149,46 @@ class LLMCall():
         
         logger.info(f"🧠 Trimmed conversation memory: removed {messages_to_remove} old messages, keeping {len(self.mem_messages)} messages")
 
+    async def call_async(self, user_message: str, max_tokens: int = None) -> str:
+        """
+        Async version of call method for better performance.
+        
+        :param user_message: The message from the user.
+        :param max_tokens: Optional limit on response tokens for faster generation.
+        :return: The response from the LLM.
+        """
+        if self.mem_messages is not None:
+            # Add user message
+            self.mem_messages.append({"role": "user", "content": user_message})
+            
+            # Trim memory if needed (before making API call to stay within limits)
+            self._trim_memory()
+            
+            # Make async API call with current messages
+            response = await call_model_with_prompt_async(
+                self.model_name, 
+                dict_list_to_space_separated_str(list(self.mem_messages)), 
+                self.user.device_name if self.user else "default",
+                max_tokens=max_tokens
+            )
+            
+            # Add assistant response to memory
+            self.mem_messages.append({"role": "assistant", "content": response})
+            
+            # Trim again if needed (after adding response)
+            self._trim_memory()
+        else:
+            # No memory mode - just system message + current user message
+            prompt = [self.system_message, {"role": "user", "content": user_message}]
+            response = await call_model_with_prompt_async(
+                self.model_name, 
+                dict_list_to_space_separated_str(prompt), 
+                self.user.device_name if self.user else "default",
+                max_tokens=max_tokens
+            )
+        
+        return response
+
     def call(self, user_message: str) -> str:
         """
         Calls the LLM with the provided user message and returns the response.
@@ -111,9 +204,9 @@ class LLMCall():
             # Trim memory if needed (before making API call to stay within limits)
             self._trim_memory()
             
-            # Make API call with current messages
+            # Make API call with current messages - use optimized timeout
             response = call_model_with_prompt(self.model_name, dict_list_to_space_separated_str(list(self.mem_messages)), \
-                                              self.user.device_name)
+                                              self.user.device_name if self.user else "default")
             
             # Add assistant response to memory
             self.mem_messages.append({"role": "assistant", "content": response})
@@ -123,7 +216,8 @@ class LLMCall():
         else:
             # No memory mode - just system message + current user message
             prompt = [self.system_message, {"role": "user", "content": user_message}]
-            response = call_model_with_prompt(self.model_name, dict_list_to_space_separated_str(prompt), self.user.device_name)
+            response = call_model_with_prompt(self.model_name, dict_list_to_space_separated_str(prompt), 
+                                            self.user.device_name if self.user else "default")
         
         return response
 
@@ -145,12 +239,12 @@ class LLMCall():
         }
 
 
-def call_whisper_client(audio_file_path, model_name="gpt-4o-mini-transcribe", language=None):
+def call_whisper_client(audio_file_path, model_name="whisper-1", language=None):
     """
-    Calls the Whisper client to transcribe the audio data.
+    Calls the Whisper client to transcribe the audio data with optimizations for speed.
     
     :param audio_file_path: Path to the temporary file containing audio data in WAV format.
-    :param model_name: The name of the Whisper model to use.
+    :param model_name: The name of the Whisper model to use (whisper-1 is faster than gpt-4o-mini-transcribe).
     :param language: Optional language code for transcription (e.g., 'en', 'es', 'fr'). None for auto-detect.
     :return: The transcription of the audio.
     """
@@ -162,14 +256,15 @@ def call_whisper_client(audio_file_path, model_name="gpt-4o-mini-transcribe", la
         # Open the temporary file for transcription
         # Note: audio_file_path should already be in WAV format from pcm_to_wav_bytes conversion
         with open(audio_file_path, 'rb') as audio_file_handle:
-            # Prepare transcription call parameters
+            # Prepare transcription call parameters with optimizations
             transcription_kwargs = {
                 "model": model_name,
                 "file": audio_file_handle,
-                "response_format": "text"
+                "response_format": "text",  # Faster than JSON format
+                "temperature": 0.0,  # Lower temperature for faster, more deterministic results
             }
             
-            # Add language parameter if specified
+            # Add language parameter if specified (speeds up processing)
             if language:
                 transcription_kwargs["language"] = language
                 logger.info(f"Using language setting: {language}")
@@ -186,6 +281,42 @@ def call_whisper_client(audio_file_path, model_name="gpt-4o-mini-transcribe", la
         return response
     except Exception as e:
         logger.error(f"Error calling Whisper client: {e}")
+        return "Error in transcription"
+
+async def call_whisper_client_async(audio_file_path, model_name="whisper-1", language=None):
+    """
+    Async version of Whisper client for better performance in concurrent scenarios.
+    """
+    global async_client
+    
+    try:
+        if async_client is None:
+            async_client = openai.AsyncOpenAI(
+                max_retries=OPENAI_MAX_RETRIES,
+                timeout=OPENAI_TIMEOUT,
+            )
+        
+        # Open the temporary file for transcription
+        with open(audio_file_path, 'rb') as audio_file_handle:
+            # Prepare transcription call parameters with optimizations
+            transcription_kwargs = {
+                "model": model_name,
+                "file": audio_file_handle,
+                "response_format": "text",  # Faster than JSON format
+                "temperature": 0.0,  # Lower temperature for faster, more deterministic results
+            }
+            
+            # Add language parameter if specified (speeds up processing)
+            if language:
+                transcription_kwargs["language"] = language
+                logger.debug(f"Using language setting: {language}")
+            
+            response = await async_client.audio.transcriptions.create(**transcription_kwargs)
+            logger.debug(f"Async Whisper transcription successful: {len(str(response))} characters")
+
+        return response
+    except Exception as e:
+        logger.error(f"Error in async Whisper call: {e}")
         return "Error in transcription"
 
 

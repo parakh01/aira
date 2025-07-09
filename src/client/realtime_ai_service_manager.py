@@ -296,9 +296,9 @@ class RealtimeAIServiceManager:
         }
         return event_mapping.get(event_type)
 
-    def get_next_event(self, timeout=5.0) -> Optional[EventBase]:
+    def get_next_event(self, timeout=2.0) -> Optional[EventBase]:  # Reduced timeout from 5.0 to 2.0
         try:
-            logger.info("RealtimeAIServiceManager: Waiting for next event...")
+            logger.debug("RealtimeAIServiceManager: Waiting for next event...")
             return self._event_queue.get(timeout=timeout)
         except queue.Empty:
             raise

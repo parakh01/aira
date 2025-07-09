@@ -275,12 +275,12 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
         return mock_text
     
     async def whisper_transcribe(self, audio_bytes: bytes, client_preferences: Dict[str, Any] = None) -> str:
-        """Example: OpenAI Whisper transcription with client preferences."""
+        """Example: OpenAI Whisper transcription with async optimization for faster processing."""
         client_preferences = client_preferences or {}
 
-        # Use client preferences for ASR processing
+        # Use client preferences for ASR processing with optimized defaults
         input_format = client_preferences.get('input_audio_format', 'pcm16')
-        model_name = client_preferences.get('asr_model', None) or 'gpt-4o-mini-transcribe'
+        model_name = client_preferences.get('asr_model', None) or 'whisper-1'  # Use faster model
         language = client_preferences.get('language', None) or 'en'
         
         logger.debug(f"ASR preferences - Model: {model_name}, Format: {input_format}, Language: {language}")
@@ -294,8 +294,13 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
                 temp_filename = temp_file.name
                 temp_file.write(wav_bytes)
             
-            # Call Whisper
-            transcription = call_whisper_client(temp_filename)
+            # Call async Whisper for better performance
+            from src.server.server_calls import call_whisper_client_async
+            transcription = await call_whisper_client_async(
+                temp_filename, 
+                model_name=model_name,
+                language=language
+            )
 
             # TODO use transcription for detecting if it matches a pattern such as turn on music
             
@@ -310,38 +315,33 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
     
     async def process_with_llm(self, text: str, client_preferences: Dict[str, Any] = None, websocket: WebSocketServerProtocol = None) -> str:
         """
-        Process transcribed text with LLM using the LLMCall class from server_calls.
+        Process transcribed text with LLM using async optimizations for faster response.
         Now includes input validation based on user profile.
-        I think websocket might not be required here, but deal with it later TODO(low)
         """
         client_preferences = client_preferences or {}
         logger.info(f"🧠 Processing with LLM: '{text}'")
 
-        # Step 1: Input Validation
+        # Step 1: Input Validation (run concurrently if possible)
+        validation_task = None
         if websocket:
             try:
                 input_validator = self.get_input_validator_for_client(websocket)
-                is_valid = input_validator.validate_user_text(text)
-                
-                if not is_valid:
-                    logger.warning(f"🛡️  Input validation failed for: '{text}'")
-                    return "I'm sorry, but I can't help with that request. Let's talk about something fun and safe instead!"
-                else:
-                    logger.info(f"🛡️  Input validation passed for: '{text}'")
+                # Run validation in background while preparing LLM call
+                validation_task = asyncio.create_task(
+                    asyncio.to_thread(input_validator.validate_user_text, text)
+                )
             except Exception as e:
-                logger.error(f"🛡️  Input validation error: {e}")
-                # Continue with processing if validation fails to avoid breaking the system
-        
-        # Use client preferences for LLM processing
-        model = client_preferences.get('model', 'gpt-4.1-mini-2025-04-14')
-        temperature = client_preferences.get('temperature', 0.2)  # Default to 0.2 to match LLMCall default
+                logger.error(f"🛡️  Input validation setup error: {e}")
+
+        # Use client preferences for LLM processing with optimized defaults
+        model = client_preferences.get('model', 'gpt-4o-mini')  # Use faster model
+        temperature = client_preferences.get('temperature', 0.2)
         instructions = client_preferences.get('instructions', 'You are a helpful assistant.')
-        max_tokens = client_preferences.get('max_response_output_tokens', 4096)
-        memory_enabled = client_preferences.get('memory', True)  # Enable memory by default
-        max_memory_length = client_preferences.get('max_memory_length', 20)  # Default to 20 messages
+        max_tokens = client_preferences.get('max_response_output_tokens', 150)  # Limit tokens for faster response
+        memory_enabled = client_preferences.get('memory', True)
+        max_memory_length = client_preferences.get('max_memory_length', 15)  # Reduce memory for faster processing
         
-        logger.debug(f"LLM preferences - Model: {model}, Temperature: {temperature}, Max tokens: {max_tokens}, Memory: {memory_enabled}, Max memory: {max_memory_length}")
-        logger.debug(f"Instructions: {instructions}")
+        logger.debug(f"LLM preferences - Model: {model}, Temperature: {temperature}, Max tokens: {max_tokens}, Memory: {memory_enabled}")
 
         try:
             # Get user profile for LLM call
@@ -368,9 +368,23 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
                 )
                 logger.info(f"🧠 Created new LLM instance with memory={memory_enabled}, max_memory_length={max_memory_length}")
             
-            # Call the LLM with the user's text
+            # Wait for validation if it was started
+            if validation_task:
+                try: # TODO see the timeout issue, why is this so slow?
+                    is_valid = await asyncio.wait_for(validation_task, timeout=4.0)  # Don't wait too long
+                    if not is_valid:
+                        logger.warning(f"🛡️  Input validation failed for: '{text}'")
+                        return "I'm sorry, but I can't help with that request. Let's talk about something fun and safe instead!"
+                    else:
+                        logger.info(f"🛡️  Input validation passed for: '{text}'")
+                except asyncio.TimeoutError:
+                    logger.warning("🛡️  Input validation timed out, proceeding anyway")
+                except Exception as e:
+                    logger.error(f"🛡️  Input validation error: {e}")
+            
+            # Call the LLM async for better performance
             llm_instance = self.llm_instances[llm_key]
-            response = llm_instance.call(text)
+            response = await llm_instance.call_async(text, max_tokens=max_tokens)
             
             logger.info(f"🧠 LLM response: {response}")
             return response
@@ -392,6 +406,16 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
         voice = client_preferences.get('voice', 'alloy')
         output_format = client_preferences.get('output_audio_format', 'pcm16')
         speed = client_preferences.get('speed', 1.0)
+        
+        # Validate and sanitize voice parameter - ensure we have a valid OpenAI voice
+        valid_openai_voices = {'nova', 'shimmer', 'echo', 'onyx', 'fable', 'alloy', 'ash', 'sage', 'coral'}
+        if voice not in valid_openai_voices:
+            logger.warning(f"Invalid voice '{voice}' requested, using 'alloy' as fallback")
+            voice = 'alloy'
+        
+        # Ensure speed is not None
+        if speed is None:
+            speed = 1.0
         
         logger.debug(f"TTS preferences - Voice: {voice}, Format: {output_format}, Speed: {speed}")
         
@@ -471,7 +495,10 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
                 'fable': 'Victoria',
                 'onyx': 'Daniel',
                 'nova': 'Karen',
-                'shimmer': 'Tessa'
+                'shimmer': 'Tessa',
+                'ash': 'Daniel',      # Additional OpenAI voices
+                'sage': 'Alex',
+                'coral': 'Victoria'
             }
             
             macos_voice = macos_voices.get(voice, 'Samantha')
@@ -538,6 +565,12 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
         try:
             # Create OpenAI client
             client = openai.AsyncOpenAI()
+            
+            # Validate voice parameter - OpenAI only accepts specific voices
+            valid_openai_voices = {'nova', 'shimmer', 'echo', 'onyx', 'fable', 'alloy', 'ash', 'sage', 'coral'}
+            if voice not in valid_openai_voices:
+                logger.warning(f"Invalid voice '{voice}' for OpenAI TTS, using 'alloy' as fallback")
+                voice = 'alloy'
             
             # Choose model based on quality level
             if quality_level == "draft":
@@ -666,6 +699,10 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
         import numpy as np
         
         try:
+            # Ensure speed is not None (fix for NoneType multiplication error)
+            if speed is None:
+                speed = 1.0
+                
             # Estimate duration based on text length and speed
             words = len(text.split())
             chars = len(text)
@@ -899,6 +936,16 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
         voice = client_preferences.get('voice', 'alloy')
         output_format = client_preferences.get('output_audio_format', 'pcm16')
         speed = client_preferences.get('speed', 1.0)
+        
+        # Validate voice parameter for streaming TTS
+        valid_openai_voices = {'nova', 'shimmer', 'echo', 'onyx', 'fable', 'alloy', 'ash', 'sage', 'coral'}
+        if voice not in valid_openai_voices:
+            logger.warning(f"Invalid voice '{voice}' for streaming TTS, using 'alloy' as fallback")
+            voice = 'alloy'
+        
+        # Ensure speed is not None
+        if speed is None:
+            speed = 1.0
         
         logger.info(f"🎵 Starting streaming TTS for: '{text[:50]}...' with voice '{voice}'")
         

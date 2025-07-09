@@ -10,10 +10,10 @@ This replaces the previous dual configuration files with a single, comprehensive
 # CORE STREAMING PARAMETERS
 # ========================================================================
 
-# Audio chunk settings - for lowest latency
-STREAMING_CHUNK_DURATION_MS = 50     # 50ms audio chunks from client (lower = less latency, more CPU)
-STREAMING_PROCESSING_INTERVAL = 0.3  # Process accumulation every 300ms (NOT USED - accumulation only)
-STREAMING_BUFFER_SIZE = 1200         # Buffer size for streaming chunks
+# Audio chunk settings - optimized for lowest latency
+STREAMING_CHUNK_DURATION_MS = 25     # Reduced from 50ms to 25ms for even lower latency
+STREAMING_PROCESSING_INTERVAL = 0.2  # Reduced from 0.3 to 0.2 for faster processing
+STREAMING_BUFFER_SIZE = 800          # Reduced from 1200 to minimize buffering delay
 
 # ========================================================================
 # RESPONSE BEHAVIOR
@@ -28,23 +28,23 @@ ENABLE_INTERRUPTION = True          # Whether AI can be interrupted by user spee
 # NETWORK & PERFORMANCE OPTIMIZATION
 # ========================================================================
 
-# Network settings
-AUDIO_CHUNK_SIZE_BYTES = 4096        # Size of audio chunks for streaming responses - increased from 1024 to 4096 for fewer chunks
-RESPONSE_DELAY_MS = 1                # Delay between response chunks (ms) - reduced from 10ms to 1ms for lower latency
-WEBSOCKET_PING_INTERVAL = 10         # Seconds between ping/pong
-WEBSOCKET_PING_TIMEOUT = 5           # Timeout for ping responses
+# Network settings - optimized for faster responses
+AUDIO_CHUNK_SIZE_BYTES = 2048        # Reduced from 4096 to 2048 for lower latency per chunk
+RESPONSE_DELAY_MS = 0.5              # Reduced from 1ms to 0.5ms for minimal delay
+WEBSOCKET_PING_INTERVAL = 15         # Increased from 10 to reduce overhead
+WEBSOCKET_PING_TIMEOUT = 3           # Reduced from 5 for faster timeout detection
 
 # ========================================================================
 # PROCESSING THRESHOLDS
 # ========================================================================
 
-# Audio processing limits
-MIN_AUDIO_DURATION_FOR_PROCESSING = 0.5  # Minimum seconds of audio before processing
-MAX_AUDIO_BUFFER_DURATION = 10.0         # Maximum buffer duration before forced processing
+# Audio processing limits - optimized for responsiveness
+MIN_AUDIO_DURATION_FOR_PROCESSING = 0.3  # Reduced from 0.5 to process audio sooner
+MAX_AUDIO_BUFFER_DURATION = 8.0          # Reduced from 10.0 for faster processing
 
-# VAD settings for streaming
-STREAMING_MIN_SILENCE_DURATION = 1.5     # Shorter silence detection for responsiveness  
-STREAMING_BUFFER_DURATION_SEC = 2.5      # Increased buffer for capturing pre-speech audio
+# VAD settings for streaming - optimized for faster detection
+STREAMING_MIN_SILENCE_DURATION = 1.0     # Reduced from 1.5 for quicker silence detection
+STREAMING_BUFFER_DURATION_SEC = 2.0      # Reduced from 2.5 for less buffering
 
 # ========================================================================
 # QUALITY VS LATENCY TRADE-OFFS
@@ -52,13 +52,13 @@ STREAMING_BUFFER_DURATION_SEC = 2.5      # Increased buffer for capturing pre-sp
 
 PRIORITIZE_LATENCY = True            # True for low latency, False for quality
 ASR_STREAMING_MODE = True            # Enable streaming ASR if available
-TTS_STREAMING_MODE = True            # Enable streaming TTS if available
+TTS_STREAMING_MODE = False           # Disable streaming TTS for complete audio delivery
 
-# TTS-specific settings
-TTS_SENTENCE_STREAMING = True        # Stream TTS by sentences for lower latency
-TTS_CHUNK_SIZE_MS = 200             # Milliseconds of audio per TTS chunk
-TTS_ENGINE_PREFERENCE = "auto"       # "auto", "openai", "macos", "synthetic"
-TTS_QUALITY_LEVEL = "standard"       # "draft", "standard", "high"
+# TTS-specific settings - optimized for non-streaming
+TTS_SENTENCE_STREAMING = False       # Disable sentence streaming for complete audio
+TTS_CHUNK_SIZE_MS = 150             # Reduced from 200ms for faster streaming
+TTS_ENGINE_PREFERENCE = "openai"     # OpenAI TTS is generally faster than "auto"
+TTS_QUALITY_LEVEL = "standard"      # Use standard quality for non-streaming (changed from "draft")
 
 # ========================================================================
 # DEBUG AND MONITORING
@@ -105,18 +105,19 @@ class StreamingConfig:
     def apply_optimization_mode(self, mode: str = "balanced"):
         """Apply optimized configuration for different use cases."""
         if mode == "low_latency":
-            self.chunk_duration_ms = 25          # Even smaller chunks for ultra-low latency
-            self.processing_interval = 0.2       # Faster processing (unused in current impl)
+            self.chunk_duration_ms = 20          # Ultra-small chunks for minimal latency
+            self.processing_interval = 0.15      # Even faster processing
             self.enable_partial_responses = False
             self.prioritize_latency = True
-            self.response_delay_ms = 5           # Minimal delay
-            self.audio_chunk_size = 512          # Smaller response chunks
-            self.min_silence_duration = 1.0     # Quick silence detection
-            # TTS optimizations for low latency
+            self.response_delay_ms = 0.25        # Absolute minimal delay
+            self.audio_chunk_size = 256          # Very small response chunks
+            self.min_silence_duration = 0.8     # Super quick silence detection
+            # TTS optimizations for ultra-low latency
             self.tts_streaming = True
             self.tts_sentence_streaming = True
-            self.tts_chunk_size_ms = 100         # Smaller TTS chunks
-            self.tts_quality_level = "draft"     # Lower quality for speed
+            self.tts_chunk_size_ms = 75          # Very small TTS chunks
+            self.tts_quality_level = "draft"     # Fastest quality
+            self.tts_engine_preference = "openai"  # Consistently fast engine
         elif mode == "high_quality":
             self.chunk_duration_ms = 100         # Larger chunks for quality
             self.processing_interval = 0.5       # Less frequent processing  

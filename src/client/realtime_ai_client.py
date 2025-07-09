@@ -55,8 +55,11 @@ class RealtimeAIClient:
                 self._service_manager.connect()  # Connect to the service
                 logger.info("RealtimeAIClient: Client started.")
 
-                # Initialize and start the ThreadPoolExecutor here
-                self.executor = concurrent.futures.ThreadPoolExecutor(max_workers=5)
+                # Initialize and start the ThreadPoolExecutor with optimized settings
+                self.executor = concurrent.futures.ThreadPoolExecutor(
+                    max_workers=3,  # Reduced from 5 to reduce overhead
+                    thread_name_prefix="RealtimeAI"
+                )
                 logger.info("RealtimeAIClient: ThreadPoolExecutor initialized.")
 
                 # Initialize and start the consume thread
@@ -217,7 +220,7 @@ class RealtimeAIClient:
         })
 
     def _consume_events(self):
-        """Consume events from the service manager."""
+        """Consume events from the service manager with optimized performance."""
         logger.info("Consume thread: Started consuming events.")
         while not self._stop_event.is_set():
             try:
@@ -230,7 +233,7 @@ class RealtimeAIClient:
                     self.executor.submit(self._handle_event, event)
                 else:
                     logger.warning("RealtimeAIClient: Executor is not available or shutting down. Event cannot be handled.")
-                time.sleep(0.05)
+                time.sleep(0.01)  # Reduced from 0.05 to 0.01 for faster processing
             except queue.Empty:
                 continue
             except Exception as e:
