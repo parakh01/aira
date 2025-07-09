@@ -175,6 +175,16 @@ class RealtimeWebSocketServer:
                 del self.client_preferences[websocket]
             if websocket in self.client_metadata:
                 del self.client_metadata[websocket]
+            # Clean up LLM instances for this client
+            if hasattr(self, 'llm_instances'):
+                llm_key = id(websocket)
+                if llm_key in self.llm_instances:
+                    del self.llm_instances[llm_key]
+                    logger.debug(f"Cleaned up LLM instance for client {websocket.remote_address}")
+            # Clean up input validators for this client  
+            if hasattr(self, 'input_validators') and websocket in self.input_validators:
+                del self.input_validators[websocket]
+                logger.debug(f"Cleaned up input validator for client {websocket.remote_address}")
             
     async def process_message(self, websocket: WebSocketServerProtocol, message: str):
         """Process incoming message from client."""
@@ -452,7 +462,7 @@ class RealtimeWebSocketServer:
         # text = your_asr_function(audio_bytes, format=audio_format)
         
         # 2. LLM: Generate response text (use client's model, temperature, instructions)
-        # model = client_prefs.get('model', 'gpt-4o-realtime-preview')
+        # model = client_prefs.get('model', 'gpt-4.1-mini-2025-04-14')
         # temperature = client_prefs.get('temperature', 0.8)
         # instructions = client_prefs.get('instructions', 'You are a helpful assistant.')
         # response_text = your_llm_function(text, model=model, temperature=temperature, instructions=instructions)
@@ -581,7 +591,7 @@ class RealtimeWebSocketServer:
             "session": {
                 "id": f"sess_{self.generate_event_id()}",
                 "object": "realtime.session",
-                "model": "gpt-4o-realtime-preview",
+                "model": "gpt-4.1-mini-2025-04-14",
                 "modalities": ["text", "audio"],
                 "instructions": "You are a helpful assistant.",
                 "voice": "alloy",
@@ -704,7 +714,7 @@ class RealtimeWebSocketServer:
         
         # Extract and store various client preferences (including new identity fields)
         preferences.update({
-            "model": session_data.get("model", "gpt-4o-realtime-preview"),
+            "model": session_data.get("model", "gpt-4.1-mini-2025-04-14"),
             "voice": session_data.get("voice", "alloy"),
             "instructions": session_data.get("instructions", "You are a helpful assistant."),
             "temperature": session_data.get("temperature", 0.8),

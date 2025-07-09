@@ -126,6 +126,11 @@ class MyRealtimeEventHandler(RealtimeAIEventHandler):
         self._client = None
         self._function_processing = False
         
+        # Audio collection for complete playback (instead of streaming)
+        self._collected_audio_data = []
+        self._collecting_audio = False
+        self._current_response_id = None
+        
         # DEBUG: Add initialization logging
         logger.debug(f"MyRealtimeEventHandler initialized")
         logger.debug(f"Audio player type: {type(audio_player)}")
@@ -184,13 +189,24 @@ class MyRealtimeEventHandler(RealtimeAIEventHandler):
         # Clear audio buffer when a new response starts to prevent mixing
         logger.info("🧹 Clearing audio buffer for new response")
         self._audio_player.clear_buffer_completely()
+        
+        # Start collecting audio for this response
+        with self._lock:
+            self._current_response_id = event.response.get('id')
+            self._collected_audio_data = []
+            self._collecting_audio = False
+            logger.info(f"🎵 Started new response collection for ID: {self._current_response_id}")
 
     def on_response_content_part_added(self, event: ResponseContentPartAdded):
         logger.debug(f"New Part Added: {event.part}")
-        # If this is an audio part, ensure we're ready for new audio
+        # If this is an audio part, start collecting audio data
         if event.part and event.part.get("type") == "audio":
-            logger.info("🎵 Audio content part added - preparing for new audio stream")
+            logger.info("🎵 Audio content part added - preparing to collect audio stream")
             self._audio_player.clear_buffer_completely()
+            with self._lock:
+                self._collecting_audio = True
+                self._collected_audio_data = []
+                logger.info("📦 Started collecting audio deltas for complete playback")
 
     def on_response_audio_delta(self, event: ResponseAudioDelta):
         logger.debug(f"Received audio delta for Response ID {event.response_id}, Item ID {event.item_id}, Content Index {event.content_index}")
@@ -212,8 +228,50 @@ class MyRealtimeEventHandler(RealtimeAIEventHandler):
 
     def on_response_audio_done(self, event: ResponseAudioDone):
         logger.debug(f"Audio done for response ID {event.response_id}, item ID {event.item_id}")
-        # Optional: Signal that this response's audio is complete
-        logger.info("🎵 Response audio stream completed")
+        logger.info("🎵 Response audio stream completed - now playing complete audio")
+        
+        # Play all collected audio at once for smoother playback
+        with self._lock:
+            if self._collecting_audio and self._collected_audio_data:
+                logger.info(f"🎶 Playing complete audio response: {len(self._collected_audio_data)} chunks collected")
+                
+                # Concatenate all audio chunks into one complete audio stream
+                complete_audio = b''.join(self._collected_audio_data)
+                logger.info(f"🎵 Complete audio size: {len(complete_audio)} bytes")
+                
+                # Enqueue the complete audio for smooth playback
+                if complete_audio:
+                    # Check if AudioPlayer is running
+                    if not self._audio_player.is_running:
+                        logger.warning("⚠️ AudioPlayer is not running! Starting it now...")
+                        self._audio_player.start()
+                    
+                    # Temporarily set min_buffer_fill to 1 for immediate playback of complete audio
+                    original_min_buffer_fill = self._audio_player.min_buffer_fill
+                    self._audio_player.min_buffer_fill = 1
+                    logger.info(f"🔧 Temporarily set min_buffer_fill from {original_min_buffer_fill} to 1")
+                    
+                    self._audio_player.enqueue_audio_data(complete_audio)
+                    logger.info(f"✅ Complete audio enqueued for playback (queue size: {self._audio_player.buffer.qsize()})")
+                    
+                    # Reset min_buffer_fill after a short delay (let playback start)
+                    import threading
+                    def reset_buffer_fill():
+                        import time
+                        time.sleep(0.1)  # Small delay to let playback start
+                        self._audio_player.min_buffer_fill = original_min_buffer_fill
+                        logger.debug(f"🔧 Reset min_buffer_fill to {original_min_buffer_fill}")
+                    
+                    reset_thread = threading.Thread(target=reset_buffer_fill, daemon=True)
+                    reset_thread.start()
+                else:
+                    logger.warning("⚠️ No audio data collected to play")
+                
+                # Reset collection state
+                self._collecting_audio = False
+                self._collected_audio_data = []
+            else:
+                logger.info("ℹ️ No audio collection in progress or no data collected")
 
     def on_response_audio_transcript_done(self, event: ResponseAudioTranscriptDone):
         logger.debug(f"Audio transcript done: '{event.transcript}' for response ID {event.response_id}")
@@ -299,16 +357,33 @@ class MyRealtimeEventHandler(RealtimeAIEventHandler):
             try:
                 audio_bytes = base64.b64decode(delta_audio)
                 
-                # Auto-detect and update sample rate from first chunk if needed
-                if len(audio_bytes) > 0:
-                    detected_rate = self._audio_player.auto_detect_sample_rate(audio_bytes)
-                    if detected_rate != self._audio_player.sample_rate:
-                        logging.info(f"Detected sample rate: {detected_rate}Hz, updating audio player sample rate.")
-                        self._audio_player.update_sample_rate(detected_rate)
+                # Only auto-detect sample rate from larger chunks to avoid false detections
+                if len(audio_bytes) > 0 and not hasattr(self, '_sample_rate_detected'):
+                    # Only attempt detection on chunks that are substantial enough
+                    if len(audio_bytes) >= 1024:  # At least 1KB for reliable detection
+                        detected_rate = self._audio_player.auto_detect_sample_rate(audio_bytes)
+                        detected_rate = 24000  # Forcing to 24kHz for now # FIXME
+                        if detected_rate != self._audio_player.sample_rate:
+                            logger.info(f"Detected sample rate: {detected_rate}Hz, updating audio player sample rate.")
+                            self._audio_player.update_sample_rate(detected_rate)
+                        self._sample_rate_detected = True
+                    else:
+                        logger.debug(f"Chunk too small for rate detection ({len(audio_bytes)} bytes), using default")
                 
-                self._audio_player.enqueue_audio_data(audio_bytes)
-                logger.debug(f"Enqueued {len(audio_bytes)} bytes of audio data")
+                # Check if we're collecting audio for complete playback
+                with self._lock:
+                    if self._collecting_audio:
+                        # Collect audio chunk instead of immediately playing
+                        self._collected_audio_data.append(audio_bytes)
+                        logger.debug(f"📦 Collected audio chunk: {len(audio_bytes)} bytes (total chunks: {len(self._collected_audio_data)})")
+                    else:
+                        # Fallback to immediate playback if not collecting
+                        self._audio_player.enqueue_audio_data(audio_bytes)
+                        logger.debug(f"Enqueued {len(audio_bytes)} bytes of audio data (queue size: {self._audio_player.buffer.qsize()})")
+                
             except base64.binascii.Error as e:
                 logger.error(f"Failed to decode audio delta: {e}")
+            except Exception as e:
+                logger.error(f"Error processing audio delta: {e}")
         else:
             logger.warning("Received 'ResponseAudioDelta' event without 'delta' field.")

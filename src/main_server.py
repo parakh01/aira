@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 import openai
 import shutil
+import numpy as np
 
 # Add the parent directory to the path so we can import from src
 sys.path.append(str(Path(__file__).parent.parent))
@@ -173,16 +174,71 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
             
             # Step 6: Generate audio response with TTS
             logger.info("🔊 Starting TTS processing...")
-            response_audio_bytes = await self.process_with_tts(response_text, client_preferences=client_prefs)
             
-            # Step 7: Send the complete response
-            await self.send_complete_response(
-                websocket, 
-                item_id, 
-                transcribed_text, 
-                response_text, 
-                response_audio_bytes
-            )
+            # Use streaming TTS if enabled in config for lower latency
+            if streaming_config.tts_streaming:
+                response_id = f"resp_{self.generate_event_id()}"
+                output_item_id = f"item_{self.generate_event_id()}"
+                
+                # Create response
+                await self.send_event(websocket, {
+                    "event_id": self.generate_event_id(),
+                    "type": "response.created",
+                    "response": {
+                        "id": response_id,
+                        "object": "realtime.response",
+                        "status": "in_progress",
+                        "output": []
+                    }
+                })
+                
+                # Add output item
+                await self.send_event(websocket, {
+                    "event_id": self.generate_event_id(),
+                    "type": "response.output_item.added",
+                    "response_id": response_id,
+                    "output_index": 0,
+                    "item": {
+                        "id": output_item_id,
+                        "object": "realtime.item",
+                        "type": "message",
+                        "role": "assistant",
+                        "content": []
+                    }
+                })
+                
+                # Use streaming TTS
+                await self.process_with_streaming_tts(
+                    response_text, 
+                    websocket, 
+                    response_id, 
+                    output_item_id, 
+                    client_prefs
+                )
+                
+                # Finish response
+                await self.send_event(websocket, {
+                    "event_id": self.generate_event_id(),
+                    "type": "response.done",
+                    "response": {
+                        "id": response_id,
+                        "object": "realtime.response",
+                        "status": "completed",
+                        "output": []
+                    }
+                })
+            else:
+                # Use traditional TTS with complete audio generation
+                response_audio_bytes = await self.process_with_tts(response_text, client_preferences=client_prefs)
+                
+                # Step 7: Send the complete response
+                await self.send_complete_response(
+                    websocket, 
+                    item_id, 
+                    transcribed_text, 
+                    response_text, 
+                    response_audio_bytes
+                )
             
             logger.info(f"✅ Complete processing finished for item: {item_id}")
             
@@ -254,8 +310,9 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
     
     async def process_with_llm(self, text: str, client_preferences: Dict[str, Any] = None, websocket: WebSocketServerProtocol = None) -> str:
         """
-        Process transcribed text with LLM.
+        Process transcribed text with LLM using the LLMCall class from server_calls.
         Now includes input validation based on user profile.
+        I think websocket might not be required here, but deal with it later TODO(low)
         """
         client_preferences = client_preferences or {}
         logger.info(f"🧠 Processing with LLM: '{text}'")
@@ -276,35 +333,57 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
                 # Continue with processing if validation fails to avoid breaking the system
         
         # Use client preferences for LLM processing
-        model = client_preferences.get('model', 'gpt-4o-realtime-preview')
-        temperature = client_preferences.get('temperature', 0.8)
+        model = client_preferences.get('model', 'gpt-4.1-mini-2025-04-14')
+        temperature = client_preferences.get('temperature', 0.2)  # Default to 0.2 to match LLMCall default
         instructions = client_preferences.get('instructions', 'You are a helpful assistant.')
         max_tokens = client_preferences.get('max_response_output_tokens', 4096)
+        memory_enabled = client_preferences.get('memory', True)  # Enable memory by default
+        max_memory_length = client_preferences.get('max_memory_length', 20)  # Default to 20 messages
         
-        logger.debug(f"LLM preferences - Model: {model}, Temperature: {temperature}, Max tokens: {max_tokens}")
+        logger.debug(f"LLM preferences - Model: {model}, Temperature: {temperature}, Max tokens: {max_tokens}, Memory: {memory_enabled}, Max memory: {max_memory_length}")
         logger.debug(f"Instructions: {instructions}")
 
-        # TODO: Replace with actual LLM implementation
-        
-        # Option 1: OpenAI GPT
-        # return await self.openai_chat_completion(text, model=model, temperature=temperature, instructions=instructions)
-        
-        # Option 2: Anthropic Claude
-        # return await self.anthropic_completion(text)
-        
-        # Option 3: Local model (Ollama, etc.)
-        # return await self.local_llm_completion(text)
-        
-        # Mock implementation
-        await asyncio.sleep(0.2)  # Simulate processing time
-        response = f"I understand you said: '{text}'. How can I help you with that? (Using {model} with temperature {temperature})"
-        logger.info(f"🧠 Mock LLM response: {response}")
-        return response
+        try:
+            # Get user profile for LLM call
+            user_profile = None
+            if websocket:
+                user_profile = self.get_user_profile_for_client(websocket)
+            
+            # Create or get existing LLM instance for this websocket connection
+            llm_key = id(websocket) if websocket else "default"
+            if not hasattr(self, 'llm_instances'):
+                self.llm_instances = {}
+            
+            # Create new LLM instance if it doesn't exist or if memory is disabled
+            if llm_key not in self.llm_instances or not memory_enabled:
+                from src.server_calls import LLMCall
+                
+                self.llm_instances[llm_key] = LLMCall(
+                    model_name=model,
+                    system_message=instructions,
+                    temperature=temperature,
+                    memory=memory_enabled,
+                    user=user_profile,
+                    max_memory_length=max_memory_length
+                )
+                logger.info(f"🧠 Created new LLM instance with memory={memory_enabled}, max_memory_length={max_memory_length}")
+            
+            # Call the LLM with the user's text
+            llm_instance = self.llm_instances[llm_key]
+            response = llm_instance.call(text)
+            
+            logger.info(f"🧠 LLM response: {response}")
+            return response
+            
+        except Exception as e:
+            logger.error(f"🧠 Error in LLM processing: {e}")
+            # Fallback response
+            return f"I understand you said: '{text}'. I'm having trouble processing that right now, but I'm here to help!"
     
     async def process_with_tts(self, text: str, client_preferences: Dict[str, Any] = None) -> bytes:
         """
-        Convert text to speech with TTS.
-        Now uses local TTS instead of API calls.
+        Convert text to speech with TTS using streaming synthesis.
+        Generates audio in real-time optimized for the 24kHz sample rate.
         """
         client_preferences = client_preferences or {}
         logger.info(f"🔊 Converting to speech: '{text}'")
@@ -316,24 +395,16 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
         
         logger.debug(f"TTS preferences - Voice: {voice}, Format: {output_format}, Speed: {speed}")
         
-        # Use basic TTS engine
-        if True: # TODO - replace with actual condition to check if TTS engine is available
-        # if self.tts_engine:
-            try:
-                # Example: Read audio from a file for testing/demo purposes
-                from scipy.io import wavfile
-                samplerate, audio_bytes = wavfile.read('/Users/parakh/aira/src/server/file_example_WAV_1MG.wav')
-                logging.info(f"🔊 Read {len(audio_bytes)} bytes from test audio file with sample rate {samplerate}")
-                # with open("/Users/parakh/aira/src/server/file_example_WAV_1MG.wav", "rb") as f:
-                #     audio_bytes = f.read()
-                # audio_bytes = await self.tts_engine.text_to_audio_bytes(text, voice=voice, format=output_format, speed=speed)
-                if audio_bytes is not None:
-                    logger.info(f"🔊 Generated {len(audio_bytes)} bytes of audio using voice '{voice}'")
-                    return audio_bytes
-                else:
-                    logger.warning("TTS returned empty audio, falling back to mock")
-            except Exception as e:
-                logger.error(f"TTS error: {e}, falling back to mock")
+        try:
+            # Use streaming TTS synthesis
+            audio_bytes = await self._synthesize_streaming_tts(text, voice, speed, output_format)
+            if audio_bytes and len(audio_bytes) > 0:
+                logger.info(f"🔊 Generated {len(audio_bytes)} bytes of streaming audio using voice '{voice}'")
+                return audio_bytes
+            else:
+                logger.warning("Streaming TTS returned empty audio, falling back to mock")
+        except Exception as e:
+            logger.error(f"Streaming TTS error: {e}, falling back to mock")
         
         # Fallback to mock implementation
         await asyncio.sleep(0.1)  # Simulate processing time
@@ -346,6 +417,352 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
         
         logger.info(f"🔊 Generated {len(mock_audio)} bytes of mock audio ({duration_seconds}s) using voice '{voice}'")
         return mock_audio
+    
+    async def _synthesize_streaming_tts(self, text: str, voice: str = 'alloy', speed: float = 1.0, output_format: str = 'pcm16') -> bytes:
+        """
+        Synthesize text to speech using streaming TTS optimized for real-time use.
+        Generates audio at 24kHz sample rate with minimal latency.
+        """
+        try:
+            # Use configuration to determine TTS engine preference
+            engine_preference = streaming_config.tts_engine_preference
+            quality_level = streaming_config.tts_quality_level
+            
+            logger.debug(f"TTS synthesis with engine='{engine_preference}', quality='{quality_level}'")
+            
+            # Try engines in order of preference
+            if engine_preference == "auto":
+                # Auto-select best available engine
+                if hasattr(openai, 'api_key') and openai.api_key:
+                    return await self._openai_streaming_tts(text, voice, speed, quality_level)
+                elif sys.platform == 'darwin':
+                    return await self._macos_streaming_tts(text, voice, speed, quality_level)
+                else:
+                    return await self._generate_synthetic_speech(text, speed, quality_level)
+            elif engine_preference == "openai":
+                return await self._openai_streaming_tts(text, voice, speed, quality_level)
+            elif engine_preference == "macos" and sys.platform == 'darwin':
+                return await self._macos_streaming_tts(text, voice, speed, quality_level)
+            elif engine_preference == "synthetic":
+                return await self._generate_synthetic_speech(text, speed, quality_level)
+            else:
+                # Fallback to synthetic
+                logger.warning(f"Requested TTS engine '{engine_preference}' not available, using synthetic")
+                return await self._generate_synthetic_speech(text, speed, quality_level)
+            
+        except Exception as e:
+            logger.error(f"Error in streaming TTS synthesis: {e}")
+            # Final fallback
+            return await self._generate_synthetic_speech(text, speed, "draft")
+
+    async def _macos_streaming_tts(self, text: str, voice: str = 'alloy', speed: float = 1.0, quality_level: str = "standard") -> bytes:
+        """
+        Use macOS built-in TTS with streaming optimization.
+        Converts system TTS output to 24kHz PCM format.
+        """
+        import subprocess
+        import tempfile
+        
+        try:
+            # Map voice names to macOS voices
+            macos_voices = {
+                'alloy': 'Samantha',
+                'echo': 'Alex', 
+                'fable': 'Victoria',
+                'onyx': 'Daniel',
+                'nova': 'Karen',
+                'shimmer': 'Tessa'
+            }
+            
+            macos_voice = macos_voices.get(voice, 'Samantha')
+            
+            # Create temporary file for audio output
+            with tempfile.NamedTemporaryFile(suffix='.aiff', delete=False) as temp_file:
+                temp_filename = temp_file.name
+            
+            # Calculate speaking rate (words per minute)
+            # Normal rate is ~150 WPM, adjust based on speed parameter
+            if speed is None:
+                speed = 1.0 # TODO FIXME
+            rate = int(150 * speed)
+            
+            # Use macOS 'say' command to generate AIFF file (default format)
+            # We'll convert to PCM afterward for consistent 24kHz output
+            cmd = [
+                'say',
+                '-v', macos_voice,
+                '-r', str(rate),
+                '-o', temp_filename,
+                text
+            ]
+            
+            logger.debug(f"Running macOS TTS: {' '.join(cmd)}")
+            
+            # Run TTS command asynchronously
+            process = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE
+            )
+            
+            stdout, stderr = await process.communicate()
+            
+            if process.returncode != 0:
+                logger.error(f"macOS TTS failed: {stderr.decode()}")
+                raise Exception(f"TTS command failed with code {process.returncode}")
+            
+            # Convert AIFF to PCM and resample to 24kHz
+            audio_bytes = await self._convert_audio_to_24khz_pcm(temp_filename)
+
+            if self.save_debug_audio:
+                os.makedirs('/Users/parakh/aira/src/audio_files', exist_ok=True)
+                debug_filename = f"/Users/parakh/aira/src/audio_files/tts_macos_{voice}_{self.generate_event_id()}.wav"
+                save_audio_to_file(audio_bytes, debug_filename)
+                logger.info(f"💾 Saved TTS debug audio: {debug_filename}")
+        
+            
+            # Clean up temp file
+            os.unlink(temp_filename)
+            
+            logger.info(f"✅ macOS TTS generated {len(audio_bytes)} bytes at 24kHz (quality: {quality_level})")
+            return audio_bytes
+            
+        except Exception as e:
+            logger.error(f"macOS TTS error: {e}")
+            raise
+
+    async def _openai_streaming_tts(self, text: str, voice: str = 'alloy', speed: float = 1.0, quality_level: str = "standard") -> bytes:
+        """
+        Use OpenAI TTS API with streaming optimization.
+        """
+        try:
+            # Create OpenAI client
+            client = openai.AsyncOpenAI()
+            
+            # Choose model based on quality level
+            if quality_level == "draft":
+                model = "tts-1"  # Faster model
+            elif quality_level == "high":
+                model = "tts-1-hd"  # Higher quality model
+            else:  # standard
+                model = "tts-1"  # Balanced model
+            
+            # Generate speech using OpenAI TTS
+            response = await client.audio.speech.create(
+                model=model,
+                voice=voice,
+                input=text,
+                response_format="pcm",  # Raw PCM format
+                speed=speed
+            )
+            
+            # OpenAI returns 24kHz PCM by default
+            audio_bytes = response.content
+            
+            logger.info(f"✅ OpenAI TTS generated {len(audio_bytes)} bytes (model: {model}, quality: {quality_level})")
+            return audio_bytes
+            
+        except Exception as e:
+            logger.error(f"OpenAI TTS error: {e}")
+            raise
+
+    async def _convert_audio_to_24khz_pcm(self, input_file: str) -> bytes:
+        """
+        Convert audio file to 24kHz 16-bit PCM format using FFmpeg or SoX.
+        """
+        import subprocess
+        import tempfile
+        
+        try:
+            # Try FFmpeg first (more common)
+            with tempfile.NamedTemporaryFile(suffix='.raw', delete=False) as temp_file:
+                output_filename = temp_file.name
+            
+            # FFmpeg command to convert to 24kHz 16-bit PCM
+            cmd = [
+                'ffmpeg',
+                '-i', input_file,
+                '-ar', '24000',        # Sample rate: 24kHz
+                '-ac', '1',            # Mono channel
+                '-f', 's16le',         # 16-bit little-endian PCM
+                '-y',                  # Overwrite output
+                output_filename
+            ]
+            
+            process = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE
+            )
+            
+            stdout, stderr = await process.communicate()
+            
+            if process.returncode != 0:
+                # Try SoX as fallback
+                return await self._convert_with_sox(input_file)
+            
+            # Read converted audio
+            with open(output_filename, 'rb') as f:
+                audio_bytes = f.read()
+            
+            # Clean up temp file
+            os.unlink(output_filename)
+            
+            return audio_bytes
+            
+        except Exception as e:
+            logger.error(f"Audio conversion error: {e}")
+            # Fallback to simple file reading if conversion fails
+            try:
+                with open(input_file, 'rb') as f:
+                    return f.read()
+            except:
+                raise e
+
+    async def _convert_with_sox(self, input_file: str) -> bytes:
+        """
+        Fallback audio conversion using SoX.
+        """
+        import subprocess
+        import tempfile
+        
+        with tempfile.NamedTemporaryFile(suffix='.raw', delete=False) as temp_file:
+            output_filename = temp_file.name
+        
+        cmd = [
+            'sox',
+            input_file,
+            '-r', '24000',         # Sample rate: 24kHz  
+            '-c', '1',             # Mono
+            '-b', '16',            # 16-bit
+            '-e', 'signed-integer', # Signed PCM
+            '-t', 'raw',           # Raw format
+            output_filename
+        ]
+        
+        process = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE
+        )
+        
+        stdout, stderr = await process.communicate()
+        
+        if process.returncode != 0:
+            raise Exception(f"SoX conversion failed: {stderr.decode()}")
+        
+        with open(output_filename, 'rb') as f:
+            audio_bytes = f.read()
+        
+        os.unlink(output_filename)
+        return audio_bytes
+
+    async def _generate_synthetic_speech(self, text: str, speed: float = 1.0, quality_level: str = "standard") -> bytes:
+        """
+        Generate synthetic speech using simple waveform synthesis.
+        This is a fallback when no real TTS is available.
+        """
+        import math
+        import numpy as np
+        
+        try:
+            # Estimate duration based on text length and speed
+            words = len(text.split())
+            chars = len(text)
+            
+            # Base duration: ~150 words per minute, adjusted by speed
+            base_wpm = 150 * speed
+            duration_from_words = (words / base_wpm) * 60
+            
+            # Alternative duration: ~10 characters per second, adjusted by speed  
+            duration_from_chars = (chars / (10 * speed))
+            
+            # Use the longer of the two estimates for more natural pacing
+            duration_seconds = max(duration_from_words, duration_from_chars, 0.5)
+            
+            if quality_level is None:
+                quality_level = "standard"
+
+            # Adjust quality parameters based on quality level
+            if quality_level == "draft":
+                sample_rate = 16000  # Lower sample rate for speed
+                num_harmonics = 2    # Fewer harmonics
+                noise_level = 0.08   # More noise for speed
+            elif quality_level == "high":
+                sample_rate = 24000  # Full sample rate
+                num_harmonics = 6    # More harmonics for richness
+                noise_level = 0.02   # Less noise for quality
+            else:  # standard
+                sample_rate = 24000  # Standard sample rate
+                num_harmonics = 4    # Balanced harmonics
+                noise_level = 0.05   # Moderate noise
+            
+            # Generate synthetic speech using oscillators
+            samples = int(sample_rate * duration_seconds)
+            
+            # Create a base frequency pattern that varies with text
+            base_freq = 150  # Base fundamental frequency (Hz)
+            
+            # Generate time array
+            t = np.linspace(0, duration_seconds, samples)
+            
+            # Create varying fundamental frequency based on text content
+            freq_variation = np.sin(2 * np.pi * t * 0.3) * 20  # Slow pitch variation
+            fundamental = base_freq + freq_variation
+            
+            # Generate harmonics for more natural sound
+            audio = np.zeros(samples)
+            
+            # Add multiple harmonics with decreasing amplitude
+            for harmonic in range(1, num_harmonics + 1):
+                amplitude = 1.0 / harmonic  # Decreasing amplitude
+                freq = fundamental * harmonic
+                
+                # Add some frequency modulation for naturalness
+                phase_mod = np.sin(2 * np.pi * t * 2) * 0.1
+                harmonic_wave = amplitude * np.sin(2 * np.pi * freq * t + phase_mod)
+                
+                audio += harmonic_wave
+            
+            # Apply envelope to avoid clicks
+            envelope_duration = min(0.1, duration_seconds / 4)  # 100ms or 1/4 of total duration
+            envelope_samples = int(sample_rate * envelope_duration)
+            
+            # Create fade-in
+            if envelope_samples > 0:
+                fade_in = np.linspace(0, 1, envelope_samples)
+                audio[:envelope_samples] *= fade_in
+                
+                # Create fade-out
+                fade_out = np.linspace(1, 0, envelope_samples)
+                audio[-envelope_samples:] *= fade_out
+            
+            # Add some noise for naturalness
+            noise = np.random.normal(0, noise_level, samples)
+            audio += noise
+            
+            # Normalize and convert to 16-bit PCM
+            audio = np.clip(audio, -1.0, 1.0)
+            audio_int16 = (audio * 32767).astype(np.int16)
+            
+            # Resample to 24kHz if needed
+            if sample_rate != 24000:
+                from scipy import signal
+                resampled_audio = signal.resample(audio_int16, int(len(audio_int16) * 24000 / sample_rate))
+                audio_int16 = resampled_audio.astype(np.int16)
+            
+            # Convert to bytes
+            audio_bytes = audio_int16.tobytes()
+            
+            logger.info(f"✅ Generated {len(audio_bytes)} bytes of synthetic speech ({duration_seconds:.1f}s, quality: {quality_level})")
+            return audio_bytes
+            
+        except Exception as e:
+            logger.error(f"Synthetic speech generation error: {e}")
+            # Final fallback: return silence
+            samples = int(24000 * max(1, len(text) * 0.1))  # 0.1s per character
+            silence = b'\x00' * (samples * 2)  # 16-bit silence
+            return silence
     
     async def send_complete_response(self, websocket: WebSocketServerProtocol, item_id: str, 
                                    input_text: str, response_text: str, audio_bytes: bytes):
@@ -420,9 +837,6 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
                 "content_index": 0,
                 "delta": encoded_chunk
             })
-            
-            # Small delay to simulate realistic streaming - use config
-            await asyncio.sleep(streaming_config.response_delay_ms / 1000.0)
         
         # Send transcript
         if transcript:
@@ -473,6 +887,151 @@ class ProductionRealtimeServer(RealtimeWebSocketServer):
     async def send_error_response(self, websocket: WebSocketServerProtocol, error_message: str):
         """Send an error response to the client."""
         await self.send_error(websocket, "processing_error", error_message)
+
+    async def process_with_streaming_tts(self, text: str, websocket: WebSocketServerProtocol, 
+                                       response_id: str, item_id: str, 
+                                       client_preferences: Dict[str, Any] = None) -> None:
+        """
+        Process text-to-speech with real-time streaming output.
+        Generates and sends audio chunks as they are synthesized for minimal latency.
+        """
+        client_preferences = client_preferences or {}
+        voice = client_preferences.get('voice', 'alloy')
+        output_format = client_preferences.get('output_audio_format', 'pcm16')
+        speed = client_preferences.get('speed', 1.0)
+        
+        logger.info(f"🎵 Starting streaming TTS for: '{text[:50]}...' with voice '{voice}'")
+        
+        try:
+            # Send initial audio content part
+            await self.send_event(websocket, {
+                "event_id": self.generate_event_id(),
+                "type": "response.content_part.added",
+                "response_id": response_id,
+                "item_id": item_id,
+                "output_index": 0,
+                "content_index": 0,
+                "part": {
+                    "type": "audio",
+                    "audio": ""
+                }
+            })
+            
+            # Generate audio in chunks for streaming
+            async for audio_chunk in self._generate_streaming_tts_chunks(text, voice, speed, output_format):
+                if audio_chunk:
+                    encoded_chunk = base64.b64encode(audio_chunk).decode()
+                    
+                    # Send audio delta
+                    await self.send_event(websocket, {
+                        "event_id": self.generate_event_id(),
+                        "type": "response.audio.delta",
+                        "response_id": response_id,
+                        "item_id": item_id,
+                        "output_index": 0,
+                        "content_index": 0,
+                        "delta": encoded_chunk
+                    })
+                    
+                    # Small delay between chunks for realistic streaming (reduced from duplicate delays)
+                    await asyncio.sleep(streaming_config.response_delay_ms / 1000.0)
+            
+            # Send transcript
+            await self.send_event(websocket, {
+                "event_id": self.generate_event_id(),
+                "type": "response.audio.transcript.delta",
+                "response_id": response_id,
+                "item_id": item_id,
+                "output_index": 0,
+                "content_index": 0,
+                "delta": text
+            })
+            
+            await self.send_event(websocket, {
+                "event_id": self.generate_event_id(),
+                "type": "response.audio.transcript.done",
+                "response_id": response_id,
+                "item_id": item_id,
+                "output_index": 0,
+                "content_index": 0,
+                "transcript": text
+            })
+            
+            # Finish audio
+            await self.send_event(websocket, {
+                "event_id": self.generate_event_id(),
+                "type": "response.audio.done",
+                "response_id": response_id,
+                "item_id": item_id,
+                "output_index": 0,
+                "content_index": 0
+            })
+            
+            logger.info("✅ Streaming TTS completed")
+            
+        except Exception as e:
+            logger.error(f"Streaming TTS error: {e}")
+            # Send error response
+            await self.send_error_response(websocket, f"TTS streaming error: {str(e)}")
+
+    async def _generate_streaming_tts_chunks(self, text: str, voice: str = 'alloy', 
+                                          speed: float = 1.0, output_format: str = 'pcm16'):
+        """
+        Generate TTS audio in real-time chunks for streaming.
+        Yields audio chunks as they are generated.
+        """
+        try:
+            # For sentence-based streaming, split text into sentences
+            sentences = self._split_text_into_sentences(text)
+            
+            for sentence in sentences:
+                if sentence.strip():
+                    logger.debug(f"🎵 Generating TTS for sentence: '{sentence[:30]}...'")
+                    
+                    # Generate audio for this sentence
+                    sentence_audio = await self._synthesize_streaming_tts(sentence, voice, speed, output_format)
+                    
+                    # Split sentence audio into smaller chunks for streaming
+                    chunk_size = streaming_config.audio_chunk_size  # From config
+                    
+                    for i in range(0, len(sentence_audio), chunk_size):
+                        chunk = sentence_audio[i:i + chunk_size]
+                        yield chunk
+                        
+                        # Minimal yield to allow other operations - reduced from 1ms to 0.1ms
+                        await asyncio.sleep(0.0001)  # 0.1ms yield
+            
+        except Exception as e:
+            logger.error(f"Error generating streaming TTS chunks: {e}")
+            # Yield a small chunk of silence as fallback
+            fallback_chunk = b'\x00' * (streaming_config.audio_chunk_size)
+            yield fallback_chunk
+
+    def _split_text_into_sentences(self, text: str) -> list:
+        """
+        Split text into sentences for streaming TTS.
+        Uses simple sentence boundary detection.
+        """
+        import re
+        
+        # Simple sentence splitting on common punctuation
+        sentences = re.split(r'[.!?]+', text)
+        
+        # Clean up sentences and add back punctuation
+        clean_sentences = []
+        for i, sentence in enumerate(sentences):
+            sentence = sentence.strip()
+            if sentence:
+                # Add back punctuation for natural speech
+                if i < len(sentences) - 1:  # Not the last sentence
+                    sentence += '.'
+                clean_sentences.append(sentence)
+        
+        # If no sentences found, return the original text
+        if not clean_sentences:
+            clean_sentences = [text]
+        
+        return clean_sentences
 
 
 def main():

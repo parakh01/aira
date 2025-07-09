@@ -17,6 +17,12 @@ scipy>=1.9.0
 # Azure Cognitive Services (for keyword recognition)
 azure-cognitiveservices-speech>=1.28.0
 
+# OpenAI API (for TTS and LLM)
+openai>=1.0.0
+
+# Audio processing for TTS
+pydub>=0.25.1
+
 # Standard library extensions (these are typically included with Python)
 # dataclasses (Python 3.7+)
 # pathlib (Python 3.4+)

@@ -1,6 +1,6 @@
 import numpy as np
 import os
-from utils import replace_str_with_underscore
+from src.utils import replace_str_with_underscore
 
 
 def create_structure(base_path, structure):

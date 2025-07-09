@@ -1,7 +1,7 @@
 import numpy as np
 from src.server.user_profile import UserProfile
 from src.server_calls import call_model_with_prompt_simple
-from utils import convert_json_to_dict
+from src.utils import convert_json_to_dict
 import os
 
 # Setup colored logging

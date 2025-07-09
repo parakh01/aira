@@ -255,15 +255,38 @@ class AudioPlayer:
         # For 16-bit PCM, each sample is 2 bytes
         samples = data_len // 2
         
-        # Common chunk durations (in seconds)
-        common_durations = [0.02, 0.025, 0.05, 0.1]  # 20ms, 25ms, 50ms, 100ms
+        # Common chunk durations (in seconds) - expanded list
+        common_durations = [0.02, 0.0213, 0.025, 0.0426, 0.05, 0.1]  # Include more realistic durations
+        
+        # For very small chunks (< 200 bytes), don't try to detect - use default
+        if data_len < 200:
+            logger.debug(f"Chunk too small for detection ({data_len} bytes), using default {self.sample_rate}Hz")
+            return self.sample_rate
+        
+        best_match = None
+        best_tolerance = float('inf')
         
         for duration in common_durations:
             for rate in common_rates:
                 expected_samples = int(rate * duration)
-                if abs(samples - expected_samples) < 10:  # Allow small tolerance
-                    logger.info(f"Auto-detected sample rate: {rate}Hz (chunk: {duration}s, {samples} samples)")
-                    return rate
+                tolerance = abs(samples - expected_samples)
+                
+                # Allow larger tolerance for smaller chunks, smaller tolerance for larger chunks
+                max_tolerance = max(5, int(samples * 0.05))  # 5% tolerance, minimum 5 samples
+                
+                if tolerance <= max_tolerance and tolerance < best_tolerance:
+                    best_match = rate
+                    best_tolerance = tolerance
+        
+        if best_match:
+            logger.info(f"Auto-detected sample rate: {best_match}Hz (chunk: {samples} samples, tolerance: {best_tolerance})")
+            return best_match
+        
+        # Fallback: Try to infer from common chunk patterns for 24kHz
+        # 1024 bytes = 512 samples = ~21.3ms at 24kHz (common streaming chunk size)
+        if 500 <= samples <= 520:  # Allow some tolerance around 512 samples
+            logger.info(f"Detected 24kHz from common chunk pattern ({samples} samples)")
+            return 24000
         
         # Fallback to default
         logger.warning(f"Could not auto-detect sample rate from {samples} samples, using default {self.sample_rate}Hz")

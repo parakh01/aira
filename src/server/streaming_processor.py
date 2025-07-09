@@ -246,12 +246,14 @@ class StreamingAudioProcessor:
                 logger.info("🔤 Starting ASR processing for complete audio...")
                 asr_start_time = time.time()
                 
-                # Pass client preferences to ASR if the method supports it
+                # # Pass client preferences to ASR if the method supports it #REVERTBACK
                 if self._method_accepts_client_prefs(self.server.process_with_asr):
                     logger.debug("Passing client preferences to ASR")
                     transcribed_text = await self.server.process_with_asr(audio_bytes, client_preferences=self.client_preferences)
                 else:
                     transcribed_text = await self.server.process_with_asr(audio_bytes)
+
+                # transcribed_text = "Demo text from ASR"  # Placeholder for actual ASR processing
                     
                 asr_latency = time.time() - asr_start_time
                 
@@ -268,7 +270,7 @@ class StreamingAudioProcessor:
                         logger.info("🧠 Starting LLM processing...")
                         llm_start_time = time.time()
                         
-                        # Pass client preferences to LLM if the method supports it
+                        # Pass client preferences to LLM if the method supports it #REVERTBACK
                         if self._method_accepts_client_prefs(self.server.process_with_llm):
                             logger.debug("Passing client preferences to LLM")
                             response_text = await self.server.process_with_llm(transcribed_text, client_preferences=self.client_preferences, websocket=self.websocket)
@@ -276,6 +278,7 @@ class StreamingAudioProcessor:
                             response_text = await self.server.process_with_llm(transcribed_text)
                             
                         llm_latency = time.time() - llm_start_time
+                        # response_text = "Demo response from LLM"  # Placeholder for actual LLM processing
                         
                         if response_text.strip():
                             logger.info(f"✅ LLM response: '{response_text}'")
@@ -286,37 +289,106 @@ class StreamingAudioProcessor:
                                 logger.info("🔊 Starting TTS processing...")
                                 tts_start_time = time.time()
                                 
-                                # Pass client preferences to TTS if the method supports it
-                                if self._method_accepts_client_prefs(self.server.process_with_tts):
-                                    logger.debug("Passing client preferences to TTS")
-                                    audio_response = await self.server.process_with_tts(response_text, client_preferences=self.client_preferences)
-                                else:
-                                    audio_response = await self.server.process_with_tts(response_text)
-                                    
-                                tts_latency = time.time() - tts_start_time
+                                # Check if streaming TTS is enabled and available
+                                use_streaming_tts = (
+                                    self.config.tts_streaming and 
+                                    hasattr(self.server, 'process_with_streaming_tts')
+                                )
                                 
-                                if audio_response:
-                                    logger.info(f"✅ TTS completed: {len(audio_response)} bytes")
+                                if use_streaming_tts:
+                                    logger.info("🎵 Using streaming TTS for lower latency")
+                                    
+                                    # Generate response and item IDs
+                                    response_id = f"final_{self.server.generate_event_id()}"
+                                    item_id = f"item_{self.server.generate_event_id()}"
+                                    
+                                    # Create response
+                                    await self.server.send_event(self.websocket, {
+                                        "event_id": self.server.generate_event_id(),
+                                        "type": "response.created",
+                                        "response": {
+                                            "id": response_id,
+                                            "object": "realtime.response",
+                                            "status": "in_progress",
+                                            "output": []
+                                        }
+                                    })
+                                    
+                                    # Add output item
+                                    await self.server.send_event(self.websocket, {
+                                        "event_id": self.server.generate_event_id(),
+                                        "type": "response.output_item.added",
+                                        "response_id": response_id,
+                                        "output_index": 0,
+                                        "item": {
+                                            "id": item_id,
+                                            "object": "realtime.item",
+                                            "type": "message",
+                                            "role": "assistant",
+                                            "content": []
+                                        }
+                                    })
+                                    
+                                    # Use streaming TTS
+                                    await self.server.process_with_streaming_tts(
+                                        response_text,
+                                        self.websocket,
+                                        response_id,
+                                        item_id,
+                                        self.client_preferences
+                                    )
+                                    
+                                    # Finish response
+                                    await self.server.send_event(self.websocket, {
+                                        "event_id": self.server.generate_event_id(),
+                                        "type": "response.done",
+                                        "response": {
+                                            "id": response_id,
+                                            "object": "realtime.response",
+                                            "status": "completed",
+                                            "output": []
+                                        }
+                                    })
+                                    
+                                    tts_latency = time.time() - tts_start_time
+                                    logger.info(f"✅ Streaming TTS completed")
                                     logger.info(f"⚡ TTS processing time: {tts_latency:.2f}s")
                                     
-                                    # Send complete streaming response
-                                    if hasattr(self.server, 'send_streaming_audio_response'):
-                                        await self.server.send_streaming_audio_response(
-                                            self.websocket,
-                                            f"final_{self.server.generate_event_id()}",
-                                            f"item_{self.server.generate_event_id()}",
-                                            audio_response,
-                                            response_text
-                                        )
-                                    
-                                    total_latency = time.time() - process_start_time
-                                    logger.info(f"🎯 Total processing pipeline completed:")
-                                    logger.info(f"   ⚡ ASR: {asr_latency:.2f}s")
-                                    logger.info(f"   ⚡ LLM: {llm_latency:.2f}s") 
-                                    logger.info(f"   ⚡ TTS: {tts_latency:.2f}s")
-                                    logger.info(f"   ⚡ Total: {total_latency:.2f}s")
                                 else:
-                                    logger.warning("TTS returned empty response")
+                                    # Use traditional TTS
+                                    logger.info("🔊 Using traditional TTS")
+                                    
+                                    # Pass client preferences to TTS if the method supports it
+                                    if self._method_accepts_client_prefs(self.server.process_with_tts):
+                                        logger.debug("Passing client preferences to TTS")
+                                        audio_response = await self.server.process_with_tts(response_text, client_preferences=self.client_preferences)
+                                    else:
+                                        audio_response = await self.server.process_with_tts(response_text)
+                                        
+                                    tts_latency = time.time() - tts_start_time
+                                    
+                                    if audio_response and len(audio_response) > 0:
+                                        logger.info(f"✅ TTS completed: {len(audio_response)} bytes")
+                                        logger.info(f"⚡ TTS processing time: {tts_latency:.2f}s")
+                                        
+                                        # Send complete streaming response
+                                        if hasattr(self.server, 'send_streaming_audio_response'):
+                                            await self.server.send_streaming_audio_response(
+                                                self.websocket,
+                                                f"final_{self.server.generate_event_id()}",
+                                                f"item_{self.server.generate_event_id()}",
+                                                audio_response,
+                                                response_text
+                                            )
+                                    else:
+                                        logger.warning("TTS returned empty response")
+                                
+                                total_latency = time.time() - process_start_time
+                                logger.info(f"🎯 Total processing pipeline completed:")
+                                logger.info(f"   ⚡ ASR: {asr_latency:.2f}s")
+                                logger.info(f"   ⚡ LLM: {llm_latency:.2f}s") 
+                                logger.info(f"   ⚡ TTS: {tts_latency:.2f}s")
+                                logger.info(f"   ⚡ Total: {total_latency:.2f}s")
                             else:
                                 logger.warning("TTS processing not available")
                         else:

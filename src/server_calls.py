@@ -4,7 +4,7 @@ import io  # Add this import for BytesIO
 import tempfile  # Add this import for temporary files
 from collections import deque
 import json
-from utils import dict_list_to_space_separated_str, convert_json_to_dict
+from src.utils import dict_list_to_space_separated_str, convert_json_to_dict
 from src.server.audio_utils import pcm_to_wav_bytes
 
 # Setup colored logging
@@ -55,11 +55,13 @@ def call_model_with_prompt(model_name, prompt: str, user) -> str:
 
 class LLMCall():
     # need to modify this to use the OpenAI client for faster response times #TODO
-    def __init__(self, model_name="gpt-4o-mini", system_message='', temperature=0.2, memory=True, user=None):
+    def __init__(self, model_name="gpt-4.1-mini-2025-04-14", system_message='', temperature=0.2, memory=True, user=None, max_memory_length=20):
         self.model_name = model_name
         self.temperature = temperature
         self.memory = memory
         self.user = user
+        self.max_memory_length = max_memory_length  # Maximum number of messages to keep (including system message)
+        
         if system_message == '':
             print("No system message provided, quitting")
             quit()
@@ -71,25 +73,76 @@ class LLMCall():
         else:
             self.mem_messages = None
 
+    def _trim_memory(self):
+        """
+        Trim memory to keep conversation within max_memory_length.
+        Always preserves the system message (first message) and removes older messages.
+        """
+        if self.mem_messages is None or len(self.mem_messages) <= self.max_memory_length:
+            return
+        
+        # Calculate how many messages to remove (excluding system message)
+        messages_to_remove = len(self.mem_messages) - self.max_memory_length
+        
+        # Convert to list, keep system message (index 0) and recent messages
+        messages_list = list(self.mem_messages)
+        system_msg = messages_list[0]  # Always keep system message
+        recent_messages = messages_list[1 + messages_to_remove:]  # Keep recent messages
+        
+        # Rebuild the deque with system message + recent messages
+        self.mem_messages = deque()
+        self.mem_messages.append(system_msg)
+        self.mem_messages.extend(recent_messages)
+        
+        logger.info(f"🧠 Trimmed conversation memory: removed {messages_to_remove} old messages, keeping {len(self.mem_messages)} messages")
+
     def call(self, user_message: str) -> str:
         """
         Calls the LLM with the provided user message and returns the response.
         
         :param user_message: The message from the user.
-        :param user: The user object containing user information.
         :return: The response from the LLM.
         can be used for initial call as well as subsequent calls with memory.
         """
         if self.mem_messages is not None:
+            # Add user message
             self.mem_messages.append({"role": "user", "content": user_message})
+            
+            # Trim memory if needed (before making API call to stay within limits)
+            self._trim_memory()
+            
+            # Make API call with current messages
             response = call_model_with_prompt(self.model_name, dict_list_to_space_separated_str(list(self.mem_messages)), \
                                               self.user.device_name)
+            
+            # Add assistant response to memory
             self.mem_messages.append({"role": "assistant", "content": response})
+            
+            # Trim again if needed (after adding response)
+            self._trim_memory()
         else:
-            prompt = self.system_message + [{"role": "user", "content": user_message}]
+            # No memory mode - just system message + current user message
+            prompt = [self.system_message, {"role": "user", "content": user_message}]
             response = call_model_with_prompt(self.model_name, dict_list_to_space_separated_str(prompt), self.user.device_name)
         
         return response
+
+    def get_memory_stats(self) -> dict:
+        """
+        Get statistics about the current memory state.
+        
+        :return: Dictionary with memory statistics
+        """
+        if self.mem_messages is None:
+            return {"memory_enabled": False, "total_messages": 0, "max_length": self.max_memory_length}
+        
+        return {
+            "memory_enabled": True,
+            "total_messages": len(self.mem_messages),
+            "max_length": self.max_memory_length,
+            "system_message_present": len(self.mem_messages) > 0 and self.mem_messages[0].get("role") == "system",
+            "conversation_turns": (len(self.mem_messages) - 1) // 2 if len(self.mem_messages) > 1 else 0
+        }
 
 
 def call_whisper_client(audio_file_path, model_name="gpt-4o-mini-transcribe", language=None):
@@ -136,7 +189,7 @@ def call_whisper_client(audio_file_path, model_name="gpt-4o-mini-transcribe", la
         return "Error in transcription"
 
 
-def call_model_with_prompt_simple(prompt: str, model_name: str = "gpt-4o-mini", user: str = "default") -> str:
+def call_model_with_prompt_simple(prompt: str, model_name: str = "gpt-4.1-mini-2025-04-14", user: str = "default") -> str:
     """
     Simple function to call LLM with a prompt. Used for input validation.
     

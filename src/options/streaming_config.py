@@ -29,8 +29,8 @@ ENABLE_INTERRUPTION = True          # Whether AI can be interrupted by user spee
 # ========================================================================
 
 # Network settings
-AUDIO_CHUNK_SIZE_BYTES = 1024        # Size of audio chunks for streaming responses
-RESPONSE_DELAY_MS = 10               # Delay between response chunks (ms)
+AUDIO_CHUNK_SIZE_BYTES = 4096        # Size of audio chunks for streaming responses - increased from 1024 to 4096 for fewer chunks
+RESPONSE_DELAY_MS = 1                # Delay between response chunks (ms) - reduced from 10ms to 1ms for lower latency
 WEBSOCKET_PING_INTERVAL = 10         # Seconds between ping/pong
 WEBSOCKET_PING_TIMEOUT = 5           # Timeout for ping responses
 
@@ -53,6 +53,12 @@ STREAMING_BUFFER_DURATION_SEC = 2.5      # Increased buffer for capturing pre-sp
 PRIORITIZE_LATENCY = True            # True for low latency, False for quality
 ASR_STREAMING_MODE = True            # Enable streaming ASR if available
 TTS_STREAMING_MODE = True            # Enable streaming TTS if available
+
+# TTS-specific settings
+TTS_SENTENCE_STREAMING = True        # Stream TTS by sentences for lower latency
+TTS_CHUNK_SIZE_MS = 200             # Milliseconds of audio per TTS chunk
+TTS_ENGINE_PREFERENCE = "auto"       # "auto", "openai", "macos", "synthetic"
+TTS_QUALITY_LEVEL = "standard"       # "draft", "standard", "high"
 
 # ========================================================================
 # DEBUG AND MONITORING
@@ -88,6 +94,10 @@ class StreamingConfig:
         self.prioritize_latency = PRIORITIZE_LATENCY
         self.asr_streaming = ASR_STREAMING_MODE
         self.tts_streaming = TTS_STREAMING_MODE
+        self.tts_sentence_streaming = TTS_SENTENCE_STREAMING
+        self.tts_chunk_size_ms = TTS_CHUNK_SIZE_MS
+        self.tts_engine_preference = TTS_ENGINE_PREFERENCE
+        self.tts_quality_level = TTS_QUALITY_LEVEL
         self.debug_enabled = ENABLE_STREAMING_DEBUG
         self.save_audio = SAVE_STREAMING_AUDIO
         self.monitor_latency = MONITOR_LATENCY
@@ -102,6 +112,11 @@ class StreamingConfig:
             self.response_delay_ms = 5           # Minimal delay
             self.audio_chunk_size = 512          # Smaller response chunks
             self.min_silence_duration = 1.0     # Quick silence detection
+            # TTS optimizations for low latency
+            self.tts_streaming = True
+            self.tts_sentence_streaming = True
+            self.tts_chunk_size_ms = 100         # Smaller TTS chunks
+            self.tts_quality_level = "draft"     # Lower quality for speed
         elif mode == "high_quality":
             self.chunk_duration_ms = 100         # Larger chunks for quality
             self.processing_interval = 0.5       # Less frequent processing  
@@ -110,6 +125,11 @@ class StreamingConfig:
             self.response_delay_ms = 20          # Allow time for quality
             self.audio_chunk_size = 2048         # Larger response chunks
             self.min_silence_duration = 2.5     # More patience for silence
+            # TTS optimizations for high quality
+            self.tts_streaming = False           # Use complete TTS for quality
+            self.tts_sentence_streaming = False
+            self.tts_chunk_size_ms = 500         # Larger TTS chunks
+            self.tts_quality_level = "high"      # Higher quality
         elif mode == "balanced":
             # Use default values (already set in __init__)
             pass

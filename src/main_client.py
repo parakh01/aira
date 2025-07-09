@@ -8,6 +8,11 @@ import sys
 
 # Add the parent directory to the path so we can import from src
 sys.path.append(str(Path(__file__).parent.parent))
+from pathlib import Path
+import sys
+
+# Add the parent directory to the path so we can import from src
+sys.path.append(str(Path(__file__).parent.parent))
 
 from src.client.audio_playback import AudioPlayer
 from src.client.audio_capture import AudioCapture, AudioCaptureEventHandler
@@ -81,11 +86,8 @@ def main():
     try:
         logger.debug("Starting main function")
 
-        azure_openai_endpoint, api_key, azure_api_version = get_openai_configuration()
-        # if not api_key:
-        #     return
-        
-        logger.debug(f"Configuration loaded - endpoint: {azure_openai_endpoint is not None}, api_key: {api_key is not None}")
+        # We're using local server, no need for OpenAI/Azure configuration
+        logger.debug("Using local server configuration (localhost:8765)")
 
         # Initialize AudioPlayer with proper configuration for realtime audio
         logger.debug("Initializing AudioPlayer")
@@ -106,10 +108,6 @@ def main():
         event_handler = MyRealtimeEventHandler(audio_player=audio_player, functions=None)
 
         instructions = "You are a helpful assistant. Respond concisely. If user asks to tell story, tell story very shortly."
-        # instructions = "You are PLUSHIE, a friendly, encouraging plush toy who loves to play counting games with children. \
-        # Your goal is to engage the child in playful counting activities appropriate to their age (between 3 and 5 years). \
-        # Always be positive and supportive. Use simple, clear language. Give encouragement and celebrate success. \
-        # If the child struggles, gently help them and model the counting."
 
         identity_config = create_raspberry_pi_identity(
             user_id="kitchen_user",
@@ -120,10 +118,10 @@ def main():
         for key, value in identity_config.items():
             print(f"  {key}: {value}")
 
-        # Create options with identity
+        # Create options configured for LOCAL SERVER (not OpenAI/Azure)
         base_options = RealtimeAIOptions(
-            api_key=api_key,
-            model="gpt-4o-mini-realtime-preview-2024-12-17",
+            api_key="dummy_key_for_local_server",  # Local server doesn't need real API key
+            model="gpt-4.1-mini-2025-04-14",
             modalities=["audio", "text"],
             instructions=instructions,
             turn_detection=None,
@@ -131,6 +129,9 @@ def main():
             tool_choice="auto",
             temperature=0.8,
             voice="ballad",
+            use_local_server=True,           # CONNECT TO LOCAL SERVER
+            local_server_host="localhost",   # Your main_server.py
+            local_server_port=8765           # Default port
         )
         
         options = create_realtime_options_with_identity(base_options, identity_config)
