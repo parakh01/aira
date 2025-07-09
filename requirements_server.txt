@@ -1,1 +1,11 @@
+# Aira Real-time AI System - Server Requirements  
+# =============================================
+
+# Include common requirements
 -r requirements.txt
+
+# WebSocket server
+websockets>=11.0.3
+
+# Audio processing (server-specific)
+scipy>=1.9.0

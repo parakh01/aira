@@ -1,1 +1,24 @@
+# Aira Real-time AI System - Client Requirements
+# =============================================
+
+# Include common requirements
 -r requirements.txt
+
+# Audio processing (client-specific)
+pyaudio>=0.2.11
+
+# WebSocket communication (client)
+websocket-client>=1.6.1
+
+# Voice Activity Detection
+onnxruntime>=1.15.0
+resampy>=0.4.0
+
+# Audio processing and resampling
+scipy>=1.9.0
+
+# Azure Cognitive Services (for keyword recognition) 
+azure-cognitiveservices-speech>=1.28.0
+
+# Optional audio processing
+pydub>=0.25.1

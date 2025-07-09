@@ -1,27 +1,14 @@
-# Aira Real-time AI System Requirements
-# =====================================
+# Aira Real-time AI System - Common Requirements
+# =============================================
 
-# Core dependencies
+# Core dependencies (required by both client and server)
 numpy>=1.21.0
-pyaudio>=0.2.11
-
-# WebSocket communication
-websocket-client>=1.6.1
-websockets>=11.0.3
-
-# Audio processing and AI
-onnxruntime>=1.15.0
-resampy>=0.4.0
-scipy>=1.9.0
-
-# Azure Cognitive Services (for keyword recognition)
-azure-cognitiveservices-speech>=1.28.0
-
-# OpenAI API (for TTS and LLM)
 openai>=1.0.0
 
-# Audio processing for TTS
-pydub>=0.25.1
+# Standard library packages (included in Python 3.7+)
+# No explicit dependencies needed for:
+# - asyncio, logging, json, base64, threading, pathlib, typing
+# - tempfile, os, sys, collections, uuid, wave, io, time, enum
 
 # Standard library extensions (these are typically included with Python)
 # dataclasses (Python 3.7+)
