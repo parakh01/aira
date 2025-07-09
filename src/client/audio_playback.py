@@ -234,9 +234,10 @@ class AudioPlayer:
         self.playback_complete_event.set()
 
     def enqueue_audio_data(self, audio_data: bytes):
-        """Queues data for playback with automatic sample rate detection."""
+        """Queues data for playback."""
+        # Temporarily disable auto-detection to prevent sample rate issues
         # Auto-detect sample rate from first chunk if enabled
-        if hasattr(self, '_auto_detect_enabled') and self._auto_detect_enabled and len(audio_data) > 200:
+        if False and hasattr(self, '_auto_detect_enabled') and self._auto_detect_enabled and len(audio_data) > 200:
             detected_rate = self.auto_detect_sample_rate(audio_data)
             if detected_rate != self.sample_rate:
                 logger.info(f"🔄 Auto-detected different sample rate: {detected_rate}Hz")
