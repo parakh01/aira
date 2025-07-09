@@ -27,6 +27,7 @@ from src.client.audio_capture_event_handler import MyAudioCaptureEventHandler
 
 from src.client.raspberry_pi_audio_factory import create_raspberry_pi_audio_capture, create_raspberry_pi_audio_player
 from src.client.client_identity import create_raspberry_pi_identity, create_realtime_options_with_identity
+from src.client.pi_client_config import get_server_config, get_pi_identity, print_connection_info
 
 
 audio_player = create_raspberry_pi_audio_player(
@@ -105,20 +106,28 @@ def main():
 
         # Initialize RealtimeAIClient with MyRealtimeEventHandler to handle events
         logger.debug("Initializing event handler")
+        # Print connection information
+        print_connection_info()
+        
+        # Get server configuration for connecting to PC
+        server_config = get_server_config()
+        pi_identity = get_pi_identity()
+        
         event_handler = MyRealtimeEventHandler(audio_player=audio_player, functions=None)
 
         instructions = "You are a helpful assistant. Respond concisely. If user asks to tell story, tell story very shortly."
 
+        # Use Raspberry Pi identity from config
         identity_config = create_raspberry_pi_identity(
-            user_id="kitchen_user",
-            location="kitchen",
-            custom_name="kitchen_assistant_pi"
+            user_id=pi_identity["user_id"],
+            location=pi_identity["location"],
+            custom_name=pi_identity["device_name"]
         )
         print("Client Identity:")
         for key, value in identity_config.items():
             print(f"  {key}: {value}")
 
-        # Create options configured for LOCAL SERVER (not OpenAI/Azure)
+        # Create options configured for PC SERVER (not OpenAI/Azure)
         base_options = RealtimeAIOptions(
             api_key="dummy_key_for_local_server",  # Local server doesn't need real API key
             model="gpt-4.1-mini-2025-04-14",
@@ -129,9 +138,9 @@ def main():
             tool_choice="auto",
             temperature=0.8,
             voice="nova",  # Fixed: Changed from "ballad" to valid OpenAI voice
-            use_local_server=True,           # CONNECT TO LOCAL SERVER
-            local_server_host="localhost",   # Your main_server.py
-            local_server_port=8765           # Default port
+            use_local_server=server_config["use_local_server"],  # CONNECT TO PC SERVER
+            local_server_host=server_config["host"],              # Your PC's IP address
+            local_server_port=server_config["port"]               # Default port 8765
         )
         
         options = create_realtime_options_with_identity(base_options, identity_config)

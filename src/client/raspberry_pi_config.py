@@ -13,10 +13,10 @@ Hardware detected:
 # Audio Device Configuration
 # Run the raspberry_pi_audio_config.py script to determine these values
 RASPBERRY_PI_INPUT_DEVICE_INDEX = 1  # Will be determined by the config script
-# RASPBERRY_PI_USB_OUTPUT_DEVICE_INDEX = 1  # USB Audio output
-# RASPBERRY_PI_HDMI_OUTPUT_DEVICE_INDEX = 0  # HDMI output
-RASPBERRY_PI_USB_OUTPUT_DEVICE_INDEX = 2  # MacBook Air Speakers (was 1 for Pi USB)
-RASPBERRY_PI_HDMI_OUTPUT_DEVICE_INDEX = 2  # MacBook Air Speakers (was 0 for Pi HDMI)
+RASPBERRY_PI_USB_OUTPUT_DEVICE_INDEX = 1  # USB Audio output
+RASPBERRY_PI_HDMI_OUTPUT_DEVICE_INDEX = 0  # HDMI output
+# RASPBERRY_PI_USB_OUTPUT_DEVICE_INDEX = 2  # MacBook Air Speakers (was 1 for Pi USB)
+# RASPBERRY_PI_HDMI_OUTPUT_DEVICE_INDEX = 2  # MacBook Air Speakers (was 0 for Pi HDMI)
 
 # Preferred output device (change this based on your preference)
 PREFERRED_OUTPUT_DEVICE = "USB"  # "USB" or "HDMI"

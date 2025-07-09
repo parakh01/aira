@@ -1104,8 +1104,9 @@ def main():
     print("=" * 40)
     
     # Create and start the production server
+    # Use "0.0.0.0" to listen on all network interfaces so Raspberry Pi can connect
     server = ProductionRealtimeServer(
-        host="localhost", 
+        host="0.0.0.0", 
         port=8765,
         save_debug_audio=True
     )
@@ -1113,7 +1114,8 @@ def main():
     try:
         server.start_server()
         
-        print(f"🎤 Server running on localhost:8765")
+        print(f"🎤 Server running on 0.0.0.0:8765")
+        print("Server accessible from Raspberry Pi at: <YOUR_PC_IP>:8765")
         print("Test with: python websocket_client_test.py")
         print("Press Ctrl+C to stop...")
         
