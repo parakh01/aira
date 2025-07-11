@@ -30,12 +30,6 @@ from src.client.client_identity import create_raspberry_pi_identity, create_real
 from src.client.pi_client_config import get_server_config, get_pi_identity, print_connection_info
 
 
-audio_player = create_raspberry_pi_audio_player(
-    min_buffer_fill=3,
-    enable_wave_capture=False
-)
-
-
 logging_level = logging.INFO  # Set the logging level to INFO for detailed output
 # Setup colored logging
 from src.common.colored_logging import setup_colored_logging, get_colored_logger
@@ -100,7 +94,9 @@ def main():
         audio_player = create_raspberry_pi_audio_player(
             min_buffer_fill=2,
             enable_wave_capture=False,
-            sample_rate=24000
+            sample_rate=24000,
+            output_filename="/home/carry/aira/src/audio_player_out.wav"
+
         )
         logger.debug("AudioPlayer initialized")
 
