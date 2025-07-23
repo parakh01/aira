@@ -214,7 +214,7 @@ class AudioPlayer:
 
                     with self.buffer_lock:
                         self.buffers_played += 1
-                    logger.debug(f"Audio played. Buffers played count: {self.buffers_played}")
+                    logger.debug(f"Audio played successfully. Buffers played count: {self.buffers_played}")
 
             except queue.Empty:
                 logger.debug("Playback queue empty; waiting for data.")
@@ -235,9 +235,8 @@ class AudioPlayer:
 
     def enqueue_audio_data(self, audio_data: bytes):
         """Queues data for playback."""
-        # Temporarily disable auto-detection to prevent sample rate issues
         # Auto-detect sample rate from first chunk if enabled
-        if False and hasattr(self, '_auto_detect_enabled') and self._auto_detect_enabled and len(audio_data) > 200:
+        if hasattr(self, '_auto_detect_enabled') and self._auto_detect_enabled and len(audio_data) > 200:
             detected_rate = self.auto_detect_sample_rate(audio_data)
             if detected_rate != self.sample_rate:
                 logger.info(f"🔄 Auto-detected different sample rate: {detected_rate}Hz")
@@ -246,7 +245,7 @@ class AudioPlayer:
         
         try:
             self.buffer.put_nowait(audio_data)
-            logger.debug(f"Enqueued audio data. Queue size: {self.buffer.qsize()}")
+            logger.debug(f"Enqueued audio data: {len(audio_data)} bytes. Queue size: {self.buffer.qsize()}")
         except queue.Full:
             logger.warning("Queue is full; dropping audio data.")
 

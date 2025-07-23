@@ -6,30 +6,46 @@ Configuration for connecting the Raspberry Pi client to the PC server.
 Update the SERVER_HOST with your PC's IP address.
 """
 
-# SERVER CONFIGURATION
-# Replace this with your PC's actual IP address
-# You can find it by running `ipconfig getifaddr en0` on macOS or `hostname -I` on Linux
-SERVER_HOST = "192.168.1.2"  # Auto-updated by setup script
-SERVER_PORT = 8765
+# AI SERVICE CONFIGURATION
+# Get your OpenAI API key from https://platform.openai.com/account/api-keys
+OPENAI_API_KEY = "your-api-key-here"  # Replace with your key
+
+# Model Configuration
+WHISPER_MODEL = "whisper-1"     # Speech-to-text model
+GPT_MODEL = "gpt-4-turbo-preview"  # LLM model
+TTS_MODEL = "tts-1"             # Text-to-speech model
+TTS_VOICE = "nova"              # OpenAI TTS voice
+TEMPERATURE = 0.7               # Model creativity (0.0 - 1.0)
 
 # AUDIO CONFIGURATION
-# Set to True to use local server (your PC) instead of OpenAI/Azure
-USE_LOCAL_SERVER = True
+SAMPLE_RATE = 24000  # Audio sample rate (Hz)
+INPUT_CHANNELS = 1   # Mono audio
+OUTPUT_CHANNELS = 1  # Mono output
+
+# SYSTEM PROMPT
+SYSTEM_PROMPT = """You are a helpful assistant. Keep your responses concise and natural.
+If asked to tell a story, make it brief and engaging."""
 
 # CLIENT IDENTITY
 PI_DEVICE_NAME = "raspberry_pi_kitchen"  # Change this to match your device
 PI_USER_ID = "kitchen_user"
 PI_LOCATION = "kitchen"
 
-def get_server_config():
+def get_ai_service_config():
     """
-    Returns the server configuration for the Raspberry Pi client.
+    Returns the AI service configuration.
     """
-    return {
-        "host": SERVER_HOST,
-        "port": SERVER_PORT,
-        "use_local_server": USE_LOCAL_SERVER
-    }
+    from .ai_service_client import AIServiceConfig
+    
+    return AIServiceConfig(
+        openai_api_key=OPENAI_API_KEY,
+        whisper_model=WHISPER_MODEL,
+        gpt_model=GPT_MODEL,
+        tts_model=TTS_MODEL,
+        tts_voice=TTS_VOICE,
+        temperature=TEMPERATURE,
+        system_prompt=SYSTEM_PROMPT
+    )
 
 def get_pi_identity():
     """
