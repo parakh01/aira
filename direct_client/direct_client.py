@@ -40,6 +40,73 @@ except ImportError as e:
 setup_colored_logging(level=logging.INFO)
 logger = get_colored_logger(__name__)
 
+def find_best_sample_rate(device_index, is_input=True):
+    """Find the best supported sample rate for a device."""
+    # Start with 48kHz as preferred (your Pi's suggested rate), then other common rates
+    preferred_rates = [48000, 44100, 16000, 22050, 8000]
+    
+    pa = pyaudio.PyAudio()
+    
+    for rate in preferred_rates:
+        try:
+            if is_input:
+                # Test actual stream creation, not just format support
+                test_stream = pa.open(
+                    format=pyaudio.paInt16,
+                    channels=1,
+                    rate=rate,
+                    input=True,
+                    input_device_index=device_index,
+                    frames_per_buffer=1024
+                )
+                test_stream.close()
+                pa.terminate()
+                return rate
+            else:
+                # Test actual stream creation, not just format support
+                test_stream = pa.open(
+                    format=pyaudio.paInt16,
+                    channels=1,
+                    rate=rate,
+                    output=True,
+                    output_device_index=device_index,
+                    frames_per_buffer=1024
+                )
+                test_stream.close()
+                pa.terminate()
+                return rate
+                
+        except Exception as e:
+            logger.debug(f"Rate {rate}Hz failed for device {device_index}: {e}")
+            continue
+    
+    pa.terminate()
+    return 16000  # Final fallback
+
+def detect_optimal_sample_rate():
+    """Detect the optimal sample rate for the current audio devices."""
+    try:
+        audio_config = get_raspberry_pi_audio_config()
+        
+        logger.info("🔍 Testing audio devices for working sample rates...")
+        
+        input_rate = find_best_sample_rate(audio_config['input_device_index'], is_input=True)
+        output_rate = find_best_sample_rate(audio_config['output_device_index'], is_input=False)
+        
+        # Use the lower of the two rates to ensure compatibility
+        optimal_rate = min(input_rate, output_rate)
+        
+        logger.info(f"🎯 Detected optimal sample rate: {optimal_rate}Hz")
+        logger.info(f"   Input device supports: {input_rate}Hz")
+        logger.info(f"   Output device supports: {output_rate}Hz")
+        
+        return optimal_rate, audio_config
+        
+    except Exception as e:
+        logger.error(f"Error detecting sample rate: {e}")
+        logger.info("Falling back to 16kHz")
+        return 16000, None
+
 class AudioCaptureHandler(AudioCaptureEventHandler):
     """Handles audio capture and processing."""
     
@@ -131,8 +198,14 @@ async def test_ai_connection(ai_client: AIServiceClient) -> bool:
 def main():
     """Main function to run the direct AI client."""
     try:
-        # Get audio configuration
-        audio_config = get_raspberry_pi_audio_config()
+        # Detect optimal sample rate first
+        sample_rate, audio_config = detect_optimal_sample_rate()
+        
+        if audio_config is None:
+            logger.error("Could not get audio configuration")
+            return
+        
+        # Get other configurations
         pi_identity = get_pi_identity()
         
         # Initialize AI service client
@@ -143,31 +216,33 @@ def main():
         if not asyncio.run(test_ai_connection(ai_client)):
             return
         
-        # Create audio player with proper configuration
+        # Create audio player with detected sample rate
+        logger.info(f"🔊 Creating audio player with {sample_rate}Hz")
         audio_player = create_raspberry_pi_audio_player(
             min_buffer_fill=1,  # Use 1 for single large chunks from TTS
             enable_wave_capture=False,
-            sample_rate=24000
+            sample_rate=sample_rate
         )
         audio_player.start()
         
         # Initialize audio capture handler
         capture_handler = AudioCaptureHandler(ai_client, audio_player)
 
-        # Configure VAD parameters
+        # Configure VAD parameters with detected sample rate
         vad_parameters = {
-            "sample_rate": 24000,
+            "sample_rate": sample_rate,
             "chunk_size": 1024,
             "min_speech_duration": 0.3,
             "min_silence_duration": 1.0
         }
         
-        # Initialize audio capture with built-in VAD
+        # Initialize audio capture with detected sample rate
+        logger.info(f"🎤 Creating audio capture with {sample_rate}Hz")
         audio_capture = AudioCapture(
             event_handler=capture_handler,
             input_device_index=audio_config["input_device_index"],
             channels=1,
-            sample_rate=24000,
+            sample_rate=sample_rate,
             frames_per_buffer=1024,
             vad_parameters=vad_parameters  # Pass VAD parameters directly to AudioCapture
         )
@@ -176,6 +251,9 @@ def main():
         print("====================")
         print(f"Device: {pi_identity['device_name']}")
         print(f"Location: {pi_identity['location']}")
+        print(f"Sample Rate: {sample_rate}Hz")
+        print(f"Input Device: {audio_config['input_device_index']}")
+        print(f"Output Device: {audio_config['output_device_index']}")
         print("\nReady for conversation! Start speaking...\n")
         
         # Start audio capture
