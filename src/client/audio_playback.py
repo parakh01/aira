@@ -9,7 +9,7 @@ from typing import Optional
 
 # Constants for PyAudio Configuration
 FORMAT = pyaudio.paInt16
-CHANNELS = 1
+CHANNELS = 2  # Stereo for USB audio devices
 RATE = 24000  # Default sample rate (will be auto-detected from audio)
 FRAMES_PER_BUFFER = 1024
 
@@ -335,8 +335,10 @@ class AudioPlayer:
         # Try to detect based on common chunk sizes
         data_len = len(audio_data)
         
-        # For 16-bit PCM, each sample is 2 bytes
-        samples = data_len // 2
+        # For 16-bit PCM stereo, each sample is 4 bytes (2 channels * 2 bytes each)
+        # Check if we have stereo data by examining CHANNELS constant
+        bytes_per_sample = 2 * CHANNELS  # 2 bytes per 16-bit sample * number of channels
+        samples = data_len // bytes_per_sample
         
         # Common chunk durations (in seconds) - expanded list
         common_durations = [0.02, 0.0213, 0.025, 0.0426, 0.05, 0.1]  # Include more realistic durations
@@ -362,14 +364,26 @@ class AudioPlayer:
                     best_tolerance = tolerance
         
         if best_match:
-            logger.info(f"Auto-detected sample rate: {best_match}Hz (chunk: {samples} samples, tolerance: {best_tolerance})")
+            logger.info(f"🎯 Auto-detected sample rate: {best_match}Hz")
+            logger.debug(f"   Data: {data_len} bytes → {samples} samples ({bytes_per_sample} bytes/sample)")
+            logger.debug(f"   Best match: {best_match}Hz with tolerance {best_tolerance}")
             return best_match
         
-        # Fallback: Try to infer from common chunk patterns for 24kHz
-        # 1024 bytes = 512 samples = ~21.3ms at 24kHz (common streaming chunk size)
-        if 500 <= samples <= 520:  # Allow some tolerance around 512 samples
-            logger.info(f"Detected 24kHz from common chunk pattern ({samples} samples)")
-            return 24000
+        # Fallback: Try to infer from common chunk patterns
+        # For stereo 24kHz: 1024 bytes = 256 samples = ~10.7ms at 24kHz
+        # For stereo 48kHz: 1024 bytes = 256 samples = ~5.3ms at 48kHz
+        if bytes_per_sample == 4:  # Stereo
+            if 240 <= samples <= 270:  # Around 256 samples for 1024-byte chunks
+                logger.info(f"Detected stereo audio from chunk pattern ({samples} samples)")
+                # Try to determine if it's 24kHz or 48kHz based on chunk size expectations
+                if samples <= 256:
+                    return 48000  # Smaller chunks suggest higher sample rate
+                else:
+                    return 24000
+        else:  # Mono
+            if 500 <= samples <= 520:  # Allow some tolerance around 512 samples
+                logger.info(f"Detected 24kHz mono from common chunk pattern ({samples} samples)")
+                return 24000
         
         # Fallback to default
         logger.warning(f"Could not auto-detect sample rate from {samples} samples, using default {self.sample_rate}Hz")
