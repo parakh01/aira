@@ -104,26 +104,45 @@ class EchoCancellation:
     
     def process_input_audio(self, input_audio: np.ndarray) -> np.ndarray:
         """
-        Process input audio to remove echo.
+        Process input audio to remove echo by subtracting reference audio.
         
         Args:
             input_audio: Raw input audio from microphone
             
         Returns:
-            Processed audio with echo reduction applied
+            Processed audio with echo subtracted
         """
         with self.lock:
-            if self.mute_input:
-                # During output playback, significantly attenuate input
-                # Use smooth fade to avoid clicking sounds
-                fade_factor = self._calculate_fade_factor(len(input_audio))
-                processed_audio = input_audio * fade_factor
-                logger.debug(f"Muting input during output (fade factor: {fade_factor})")
-                return processed_audio
-            else:
-                # When not playing, pass through normally but could do 
-                # more sophisticated echo cancellation here
+            if not self.is_playing or len(self.reference_buffer) == 0:
+                # When not playing or no reference audio, pass through normally
+                logger.debug("No echo cancellation needed - not playing or no reference")
                 return input_audio
+            
+            # Convert reference buffer to numpy array for processing
+            reference_array = np.array(list(self.reference_buffer))
+            input_length = len(input_audio)
+            
+            # Handle different audio lengths by taking the most recent reference audio
+            if len(reference_array) >= input_length:
+                # Use the most recent reference audio that matches input length
+                reference_chunk = reference_array[-input_length:]
+                
+                # Subtract reference audio from input to remove echo
+                # Apply a scaling factor to account for microphone gain differences
+                echo_scale = 0.3  # Adjustable based on speaker/microphone setup # TODO adjust for the setup
+                processed_audio = input_audio - (reference_chunk * echo_scale)
+                
+                # Apply gentle limiting to prevent overflow
+                processed_audio = np.clip(processed_audio, -32767, 32767)
+                
+                logger.debug(f"Echo cancellation applied: subtracted {len(reference_chunk)} reference samples")
+                return processed_audio.astype(input_audio.dtype)
+            else:
+                # Not enough reference audio, apply mild attenuation during playback
+                attenuation = 0.7  # Less aggressive than muting, but reduces echo
+                processed_audio = input_audio * attenuation
+                logger.debug(f"Partial echo reduction: attenuated by {1-attenuation}")
+                return processed_audio
     
     def _calculate_fade_factor(self, audio_length: int) -> float:
         """
@@ -214,10 +233,10 @@ def create_echo_canceller(cancellation_type: str = "simple",
         # Fallback to default parameters if config not available
         default_params = {
             "sample_rate": sample_rate,
-            "buffer_duration_ms": 500,
-            "fade_duration_ms": 50,
-            "mute_delay_ms": 100,
-            "attenuation_factor": 0.05
+            "buffer_duration_ms": 1000,  # Longer buffer for better reference
+            "fade_duration_ms": 25,      # Shorter fade for less latency
+            "mute_delay_ms": 50,         # Shorter delay for better responsiveness
+            "attenuation_factor": 0.7    # Less aggressive for interruption support
         }
         default_params.update(kwargs)
         kwargs = default_params

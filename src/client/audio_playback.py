@@ -68,6 +68,10 @@ class AudioPlayer:
         # Lock for thread-safe operations
         self.lock = threading.RLock()
 
+        # Track actual playback state for interruption support
+        self._currently_playing = False
+        self._playback_lock = threading.Lock()
+
         # Echo cancellation callback
         self.echo_cancellation_callback = None
 
@@ -195,6 +199,8 @@ class AudioPlayer:
 
         # Track playback state more accurately
         currently_playing = False
+        empty_queue_count = 0
+        max_empty_queue_cycles = 10  # ~1 second of empty queue before stopping
 
         while not self.stop_event.is_set():
             try:
@@ -203,12 +209,18 @@ class AudioPlayer:
                     logger.debug("None received from buffer; breaking playback loop.")
                     break
 
+                # Reset empty queue counter when we get data
+                empty_queue_count = 0
+
                 # Write data to stream - but check if we're still supposed to be running
                 if not self.stop_event.is_set():
                     # Notify that playback is starting if not already playing
                     if not currently_playing:
                         self._notify_playback_state(True)
                         currently_playing = True
+                        # Update internal tracking state
+                        with self._playback_lock:
+                            self._currently_playing = True
                     
                     self._write_data_to_stream(data)
 
@@ -218,10 +230,20 @@ class AudioPlayer:
 
             except queue.Empty:
                 logger.debug("Playback queue empty; waiting for data.")
-                # Notify that playback has stopped during empty queue
+                
                 if currently_playing:
-                    self._notify_playback_state(False)
-                    currently_playing = False
+                    empty_queue_count += 1
+                    
+                    # If queue has been empty for too long, assume playback is done
+                    if empty_queue_count >= max_empty_queue_cycles:
+                        logger.debug("Queue empty for extended period - stopping playback")
+                        self._notify_playback_state(False)
+                        currently_playing = False
+                        # Update internal tracking state
+                        with self._playback_lock:
+                            self._currently_playing = False
+                        empty_queue_count = 0
+                
                 continue
             except Exception as e:
                 logger.error(f"Unexpected error in playback loop: {e}")
@@ -230,6 +252,10 @@ class AudioPlayer:
         # Notify that playback has stopped
         if currently_playing:
             self._notify_playback_state(False)
+        
+        # Update internal tracking state
+        with self._playback_lock:
+            self._currently_playing = False
         logger.info("Playback loop exiting.")
         self.playback_complete_event.set()
 
@@ -422,8 +448,20 @@ class AudioPlayer:
         """Checks if audio is currently playing."""
         with self.buffer_lock:
             buffer_not_empty = not self.buffer.empty()
-        is_playing = buffer_not_empty
-        logger.debug(f"Checking if audio is playing: Buffer not empty = {buffer_not_empty}, "
+        
+        # Check the internal playing state
+        with self._playback_lock:
+            currently_playing = self._currently_playing
+        
+        # Check if the audio thread is actually running and playing
+        thread_running = self.thread and self.thread.is_alive() and self.is_running
+        
+        # Audio is playing if we're actively playing AND there's data in buffer
+        # OR if we're still processing the last bit of audio through the stream
+        is_playing = (buffer_not_empty or currently_playing) and thread_running
+        
+        logger.debug(f"Checking if audio is playing: Currently playing = {currently_playing}, "
+                     f"Buffer not empty = {buffer_not_empty}, Thread running = {thread_running}, "
                      f"Is playing = {is_playing}")
         return is_playing
 
@@ -446,7 +484,12 @@ class AudioPlayer:
             # Also signal any waiting processes
             if hasattr(self, 'playback_complete_event'):
                 self.playback_complete_event.clear()
-            logger.debug("Audio buffer completely cleared and state reset.")
+        
+        # Reset playback state for interruption support
+        with self._playback_lock:
+            self._currently_playing = False
+            
+        logger.debug("Audio buffer completely cleared and state reset.")
 
     def _clear_buffer(self):
         """Clears all pending audio data from the buffer."""

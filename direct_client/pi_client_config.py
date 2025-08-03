@@ -12,7 +12,7 @@ OPENAI_API_KEY = "sk-XD"  # Replace with your key
 
 # Model Configuration
 WHISPER_MODEL = "whisper-1"     # Speech-to-text model
-GPT_MODEL = "gpt-4-turbo-preview"  # LLM model
+GPT_MODEL = "gpt-4.1-nano-2025-04-14"  # LLM model
 TTS_MODEL = "tts-1"             # Text-to-speech model
 TTS_VOICE = "nova"              # OpenAI TTS voice
 TEMPERATURE = 0.7               # Model creativity (0.0 - 1.0)

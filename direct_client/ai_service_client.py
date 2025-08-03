@@ -1,25 +1,25 @@
+#!/usr/bin/env python3
 """
-Direct AI Service Client
-======================
+AI Service Client with Sample Rate Conversion
+===========================================
 
-This class handles direct interaction with OpenAI's APIs for speech-to-text,
-text completion, and text-to-speech, removing the dependency on the PC server.
+Fixed version that handles sample rate conversion between:
+- USB Audio (48kHz) ↔ OpenAI APIs (24kHz)
 """
 
-import openai
-from openai import OpenAI
 import asyncio
-import io
 import tempfile
 import numpy as np
 import soundfile as sf
+from openai import OpenAI
+from typing import Optional, Dict, Any, AsyncGenerator
 import logging
-from typing import Optional, Dict, Any
 from dataclasses import dataclass
-from pathlib import Path
+from scipy import signal
 
+# Import colored logging
 try:
-    from ..src.common.colored_logging import get_colored_logger
+    from src.common.colored_logging import get_colored_logger
 except ImportError:
     def get_colored_logger(name, level=None):
         return logging.getLogger(name)
@@ -39,49 +39,79 @@ class AIServiceConfig:
 
 class AIServiceClient:
     """
-    Handles direct API calls to OpenAI services without relying on a server.
+    Handles direct API calls to OpenAI services with proper sample rate conversion.
     """
     
-    def __init__(self, config: AIServiceConfig):
+    def __init__(self, config: AIServiceConfig, usb_sample_rate: int = 48000):
         """Initialize the AI service client with configuration."""
         self.config = config
+        self.usb_sample_rate = usb_sample_rate  # USB audio hardware rate
+        self.openai_sample_rate = 24000  # OpenAI APIs use 24kHz
         
         # Initialize OpenAI client
         self.client = OpenAI(
             api_key=config.openai_api_key,
-            max_retries=3,
-            timeout=30.0
+            timeout=30.0,
+            max_retries=3
         )
         
         # Initialize conversation history
         self.conversation_history = []
         self.max_history = 10  # Keep last 10 exchanges
         
-        # Audio processing settings
-        self.input_sample_rate = 24000
-        self.output_sample_rate = 24000
-        
-        logger.info("✅ AI Service Client initialized")
+        logger.info(f"✅ AI Service Client initialized")
+        logger.info(f"   USB Audio Rate: {self.usb_sample_rate}Hz")
+        logger.info(f"   OpenAI API Rate: {self.openai_sample_rate}Hz")
 
-    async def process_audio_to_text(self, audio_data: bytes, sample_rate: int = 24000) -> str:
+    def resample_audio(self, audio_data: np.ndarray, from_rate: int, to_rate: int) -> np.ndarray:
         """
-        Convert audio data to text using Whisper ASR.
+        Resample audio data from one sample rate to another.
         
         Args:
-            audio_data: Raw PCM audio data (16-bit)
-            sample_rate: Sample rate of the audio
+            audio_data: Audio data as numpy array
+            from_rate: Source sample rate
+            to_rate: Target sample rate
+            
+        Returns:
+            Resampled audio data
+        """
+        if from_rate == to_rate:
+            return audio_data
+            
+        # Calculate resampling ratio
+        resample_ratio = to_rate / from_rate
+        
+        # Use scipy's resample for high-quality resampling
+        resampled_length = int(len(audio_data) * resample_ratio)
+        resampled_audio = signal.resample(audio_data, resampled_length)
+        
+        logger.debug(f"Resampled audio: {from_rate}Hz → {to_rate}Hz ({len(audio_data)} → {len(resampled_audio)} samples)")
+        
+        return resampled_audio
+
+    async def process_audio_to_text(self, audio_data: bytes) -> str:
+        """
+        Convert USB audio data to text using Whisper ASR.
+        
+        Args:
+            audio_data: Raw PCM audio data from USB mic (48kHz, 16-bit)
             
         Returns:
             Transcribed text
         """
         try:
-            # Convert audio to WAV format for Whisper
+            # Convert bytes to numpy array (48kHz from USB)
+            audio_array = np.frombuffer(audio_data, dtype=np.int16).astype(np.float32) / 32768.0
+            
+            # Resample from USB rate (48kHz) to OpenAI rate (24kHz)
+            resampled_audio = self.resample_audio(audio_array, self.usb_sample_rate, self.openai_sample_rate)
+            
+            # Convert back to int16
+            resampled_int16 = (resampled_audio * 32767).astype(np.int16)
+            
+            # Save as WAV for Whisper
             with tempfile.NamedTemporaryFile(suffix='.wav', delete=True) as temp_wav:
-                # Convert bytes to numpy array
-                audio_array = np.frombuffer(audio_data, dtype=np.int16)
-                
-                # Save as WAV
-                sf.write(temp_wav.name, audio_array, sample_rate, format='WAV')
+                sf.write(temp_wav.name, resampled_int16, self.openai_sample_rate, format='WAV')
                 
                 # Send to Whisper
                 with open(temp_wav.name, 'rb') as audio_file:
@@ -101,68 +131,64 @@ class AIServiceClient:
             logger.error(f"❌ Error in speech-to-text: {e}")
             return ""
 
-    async def process_text_with_llm(self, text: str, context: Optional[Dict[str, Any]] = None) -> str:
+    async def process_text_with_llm(self, text: str, context: Optional[Dict[str, Any]] = None) -> AsyncGenerator[str, None]:
         """
         Process text with GPT to generate a response.
         
         Args:
             text: Input text to process
-            context: Optional context information
+            context: Optional context dictionary
             
-        Returns:
-            Generated response text
+        Yields:
+            Response text chunks
         """
         try:
-            # Build messages with history
-            messages = [{"role": "system", "content": self.config.system_prompt}]
-            
-            # Add conversation history
-            for msg in self.conversation_history[-self.max_history:]: # keep prompt and summary # FIXME
-                messages.append(msg)
-            
-            # Add current message
-            messages.append({"role": "user", "content": text})
-            
-            logger.debug("Sending text to GPT API...")
-            response = self.client.chat.completions.create(
-                model=self.config.gpt_model,
-                messages=messages,
-                temperature=self.config.temperature,
-                max_tokens=150,  # Limit response length for faster replies
-                stream=True  # Enable streaming
-            )
-            
-            # Process streaming response
-            full_response = ""
-            for chunk in response:
-                if chunk.choices[0].delta.content is not None:
-                    content = chunk.choices[0].delta.content
-                    full_response += content
-                    yield content  # Stream each chunk
-            
-            # Update conversation history
+            # Add to conversation history
             self.conversation_history.append({"role": "user", "content": text})
-            self.conversation_history.append({"role": "assistant", "content": full_response})
             
             # Trim history if too long
             if len(self.conversation_history) > self.max_history * 2:
                 self.conversation_history = self.conversation_history[-self.max_history * 2:]
             
-            logger.info(f"💭 Generated response: {full_response}")
+            # Prepare messages
+            messages = [
+                {"role": "system", "content": self.config.system_prompt}
+            ] + self.conversation_history
+            
+            logger.debug("Sending text to GPT API...")
+            
+            # Stream response
+            stream = self.client.chat.completions.create(
+                model=self.config.gpt_model,
+                messages=messages,
+                temperature=self.config.temperature,
+                stream=True
+            )
+            
+            full_response = ""
+            for chunk in stream:
+                if chunk.choices[0].delta.content is not None:
+                    content = chunk.choices[0].delta.content
+                    full_response += content
+                    yield content
+            
+            # Add assistant response to history
+            self.conversation_history.append({"role": "assistant", "content": full_response})
+            logger.info(f"🤖 GPT Response: {full_response}")
             
         except Exception as e:
-            logger.error(f"❌ Error in text processing: {e}")
-            yield "I apologize, but I encountered an error processing your request."
+            logger.error(f"❌ Error in LLM processing: {e}")
+            yield ""
 
     async def generate_speech(self, text: str) -> bytes:
         """
-        Convert text to speech using OpenAI's TTS.
+        Convert text to speech and return as USB-compatible audio.
         
         Args:
             text: Text to convert to speech
             
         Returns:
-            Audio data as PCM bytes
+            Audio data as PCM bytes (48kHz, 16-bit) for USB speaker
         """
         try:
             logger.debug("Sending text to TTS API...")
@@ -174,20 +200,33 @@ class AIServiceClient:
                 speed=1.0
             )
             
-            # Write audio directly to a temporary file
+            # Write audio to temporary file
             with tempfile.NamedTemporaryFile(suffix='.mp3', delete=False) as temp_mp3:
                 temp_mp3_path = temp_mp3.name
                 response.write_to_file(temp_mp3_path)
                 
             try:
-                # Convert MP3 to PCM using soundfile
+                # Read TTS audio (24kHz from OpenAI)
                 audio_array, sr = sf.read(temp_mp3_path)
                 
-                # Convert to PCM16
-                audio_pcm = (audio_array * 32767).astype(np.int16)
+                # Ensure we got the expected sample rate
+                if sr != self.openai_sample_rate:
+                    logger.warning(f"Unexpected TTS sample rate: {sr}Hz (expected {self.openai_sample_rate}Hz)")
                 
-                # Return as bytes
-                logger.info("🔊 Generated audio response")
+                # If stereo, convert to mono
+                if len(audio_array.shape) > 1:
+                    audio_array = np.mean(audio_array, axis=1)
+                
+                # Resample from OpenAI rate (24kHz) to USB rate (48kHz)
+                resampled_audio = self.resample_audio(audio_array, sr, self.usb_sample_rate)
+                
+                # Convert to stereo for USB speaker (duplicate mono to both channels)
+                stereo_audio = np.column_stack((resampled_audio, resampled_audio))
+                
+                # Convert to int16
+                audio_pcm = (stereo_audio * 32767).astype(np.int16)
+                
+                logger.info(f"🔊 Generated audio: {sr}Hz → {self.usb_sample_rate}Hz, stereo")
                 return audio_pcm.tobytes()
                 
             finally:
@@ -205,13 +244,13 @@ class AIServiceClient:
         Process a complete interaction: audio → text → LLM → speech
         
         Args:
-            audio_data: Input audio as PCM bytes
+            audio_data: Input audio as PCM bytes (48kHz from USB mic)
             
         Returns:
-            Response audio as PCM bytes
+            Response audio as PCM bytes (48kHz for USB speaker)
         """
         try:
-            # 1. Convert speech to text
+            # 1. Convert speech to text (48kHz → 24kHz → text)
             text = await self.process_audio_to_text(audio_data)
             if not text:
                 return b""
@@ -221,7 +260,7 @@ class AIServiceClient:
             async for chunk in self.process_text_with_llm(text):
                 response_text += chunk
             
-            # 3. Convert response to speech
+            # 3. Convert response to speech (text → 24kHz → 48kHz)
             response_audio = await self.generate_speech(response_text)
             
             return response_audio
