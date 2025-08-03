@@ -1,3 +1,7 @@
+The main branch is old - has components for realtime interaction using server and the client connects to the server using websockets, however, it is slow.
+The develop branch has direct_client where the client is calling the api calls directly and managing its own events.
+
+
 # Aira Real-time AI System
 
 Real-time AI conversation system with voice interaction, supporting client-server architecture with streaming audio processing.
